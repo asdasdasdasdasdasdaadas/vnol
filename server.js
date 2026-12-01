@@ -29,7 +29,7 @@ const ANORE = {
 };
 const TG = {                                    // уведомления в Telegram-канал (необязательно)
   token: process.env.TG_BOT_TOKEN || '',          // токен бота от @BotFather
-  chat: process.env.TG_CHAT_ID || '',             // @username канала или -100…; пусто — бот найдёт канал сам
+  chat: (process.env.TG_CHAT_ID || '').trim(),    // ТОЛЬКО канал: @username или -100…
   api: process.env.TG_API || 'https://api.telegram.org',
 };
 const ENTRY_DEBT_ID = Number(process.env.ENTRY_DEBT_ID) || 1; // первая помощь (право выложить свой долг) — этому долгу
@@ -129,7 +129,14 @@ const tgEsc = (v) => String(v ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '
 const maskEmail = (e) => { const [a, d] = String(e).split('@'); return `${a.slice(0, 2)}***@${d || ''}`; };
 const rubTg = (n) => Math.round(n).toLocaleString('ru-RU').replace(/[\s,]/g, ' ');
 const tgQueue = [];
-let tgChat = TG.chat || kvGet('tg_chat') || '';
+// Шлём ТОЛЬКО в канал из TG_CHAT_ID: @username канала или его id вида -100…
+// Личные чаты (положительный id) и обычные группы не принимаем — чтобы статистика не ушла постороннему.
+const TG_CHAT_OK = /^@[A-Za-z0-9_]{5,32}$/.test(TG.chat) || /^-100\d{5,}$/.test(TG.chat);
+const tgChat = TG_CHAT_OK ? TG.chat : '';
+db.prepare("DELETE FROM kv WHERE k = 'tg_chat'").run(); // старая автопривязка больше не используется
+if (TG.token && !tgChat) console.error(TG.chat
+  ? `telegram: TG_CHAT_ID=${TG.chat} — это не канал. Нужен @username канала или id вида -100…`
+  : 'telegram: не задан TG_CHAT_ID — уведомления не отправляются. Добавь бота админом в канал и пропиши TG_CHAT_ID (подсказка с id появится в логе)');
 async function tgCall(method, body) {
   const r = await fetch(`${TG.api}/bot${TG.token}/${method}`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
@@ -140,13 +147,13 @@ async function tgCall(method, body) {
 }
 // Не ждём Telegram: кладём в очередь, отправляем по одному (у Telegram лимит ~20 сообщений в минуту в канал)
 function notify(text) {
-  if (!TG.token) return;
+  if (!TG.token || !tgChat) return;
   tgQueue.push(text);
   if (tgQueue.length > 200) tgQueue.shift();
 }
 let tgBusy = false;
 async function tgPump() {
-  if (tgBusy || !TG.token || !tgChat || !tgQueue.length) return;
+  if (tgBusy || !tgChat || !tgQueue.length) return;
   tgBusy = true;
   try {
     await tgCall('sendMessage', { chat_id: tgChat, text: tgQueue[0], parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
@@ -157,29 +164,24 @@ async function tgPump() {
     else if (/\b(400|403)\b/.test(e.message)) tgQueue.shift(); // сообщение не пройдёт никогда — не застреваем
   } finally { tgBusy = false; }
 }
-// Если канал не указан — ждём, пока бота добавят админом в канал, и запоминаем этот канал (один раз)
-async function tgDiscover() {
-  if (!TG.token || tgChat) return;
+// Канал не задан: ничего не привязываем, только пишем в лог id каналов, куда бота добавили админом — для подсказки
+async function tgHint() {
   try {
-    const ups = await tgCall('getUpdates', { timeout: 0, allowed_updates: ['my_chat_member', 'channel_post'] });
+    const ups = await tgCall('getUpdates', { timeout: 0, allowed_updates: ['my_chat_member'] });
     for (const u of ups) {
       const m = u.my_chat_member;
       if (m && m.chat.type === 'channel' && m.new_chat_member?.status === 'administrator') {
-        tgChat = String(m.chat.id); kvSet('tg_chat', tgChat);
-        console.log(`telegram: канал «${m.chat.title}» (${tgChat}) подключён`);
-        tgQueue.unshift(`✅ Бот подключён к каналу. Сюда будут приходить уведомления «${tgEsc(SITE_TITLE)}».`);
-        sendDailyStats(true);
-        break;
+        console.log(`telegram: бота добавили админом в канал «${m.chat.title}» — пропиши TG_CHAT_ID=${m.chat.id} и перезапусти сайт`);
       }
     }
-    if (ups.length) await tgCall('getUpdates', { offset: ups[ups.length - 1].update_id + 1, timeout: 0 }).catch(() => {});
-  } catch (e) { console.error('tg discover:', e.message); }
+    if (ups.length) await tgCall('getUpdates', { offset: ups[ups.length - 1].update_id + 1, timeout: 0, allowed_updates: ['my_chat_member'] }).catch(() => {});
+  } catch (e) { console.error('tg:', e.message); }
 }
-if (TG.token) {
+if (TG.token && tgChat) {
   setInterval(() => { tgPump(); }, 1500).unref();
-  setInterval(() => { tgDiscover(); }, 30e3).unref();
-  setTimeout(tgDiscover, 2000).unref();
+  setTimeout(() => { notify(`✅ Сайт запущен, уведомления «${SITE_TITLE}» идут в этот канал.`); sendDailyStats(true); }, 1000).unref();
 }
+if (TG.token && !tgChat) { setInterval(tgHint, 30e3).unref(); setTimeout(tgHint, 2000).unref(); }
 const SITE_TITLE = 'в ноль.';
 function statsText() {
   const day = Date.now() - 864e5;
