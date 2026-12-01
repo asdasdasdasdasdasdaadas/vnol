@@ -447,8 +447,9 @@ async function api(req, res, url) {
         ...(ANORE.shopId ? { shopId: ANORE.shopId } : {}),
         successurl: `${PUBLIC_URL}/paid/${invId}`,
         failurl: `${PUBLIC_URL}/paid/${invId}`,
-        getbackurl: `${PUBLIC_URL}/#/d/${d.id}`,
-        callbackUrl: `${PUBLIC_URL}/api/anore/webhook`,
+        getbackurl: `${PUBLIC_URL}/`,
+        // callbackUrl не передаём: Anore разрешает задавать адрес вебхука только в кабинете
+        // (кабинет → Вебхуки → https://<домен>/api/anore/webhook)
       });
       if (typeof p.paymentUrl !== 'string' || !/^https?:\/\//.test(p.paymentUrl)) throw new Error('bad paymentUrl');
       db.prepare('UPDATE invoices SET provider_id = ? WHERE id = ?').run(String(p.id), invId);
