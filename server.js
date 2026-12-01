@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const { legalPage, operator } = require('./legal');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
@@ -32,6 +33,9 @@ const TG = {                                    // уведомления в Tel
   chat: (process.env.TG_CHAT_ID || '').trim(),    // ТОЛЬКО канал: @username или -100…
   api: process.env.TG_API || 'https://api.telegram.org',
 };
+// Выплаты на карту: в демо-режиме работают всегда, с настоящим ключом Anore — только когда PAYOUTS_ENABLED=1
+// (Payout API включает поддержка Anore). До этого авторы видят «вывод скоро».
+const PAYOUTS_ON = process.env.PAYOUTS_ENABLED === '1' || (!process.env.ANORE_API_KEY && process.env.PAYOUTS_ENABLED !== '0');
 const ENTRY_DEBT_ID = Number(process.env.ENTRY_DEBT_ID) || 1; // первая помощь (право выложить свой долг) — этому долгу
 const POST_FEE = 100;          // минимальная помощь чужому долгу, которая даёт право выложить свой, ₽
 const MIN_PAY = 10;            // минимальный платёж, ₽
@@ -480,7 +484,7 @@ function payoutInfo(debt) {
   return {
     collected, available: Math.max(0, collected - reserved),
     unlockAt: debt.created_at + WITHDRAW_DELAY, now: Date.now(),
-    min: MIN_WITHDRAW, inProgress: withdrawals.some((w) => w.status === 'pending' || w.status === 'approved'),
+    min: MIN_WITHDRAW, enabled: PAYOUTS_ON, inProgress: withdrawals.some((w) => w.status === 'pending' || w.status === 'approved'),
     withdrawals,
   };
 }
@@ -657,7 +661,7 @@ async function api(req, res, url) {
     if (!user) return needAuth();
     const debts = db.prepare(`${DEBT_SELECT} WHERE d.user_id = ? ORDER BY d.id DESC`).all(user.id);
     const given = db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE user_id = ?').get(user.id).s;
-    for (const d of debts) { const p = payoutInfo(d); d.available = p.available; d.unlockAt = p.unlockAt; }
+    for (const d of debts) { const p = payoutInfo(d); d.available = p.available; d.unlockAt = p.unlockAt; d.payoutsOn = p.enabled; }
     return send(res, 200, { debts, given, now: Date.now() });
   }
 
@@ -763,6 +767,7 @@ async function api(req, res, url) {
     if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
     const u = db.prepare('SELECT pass FROM users WHERE id = ?').get(user.id);
     const pw = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
+    if (!PAYOUTS_ON) return send(res, 503, { error: 'Вывод на карту скоро заработает — деньги закреплены за твоим долгом' });
     if (!checkPassword(pw, u.pass)) return send(res, 403, { error: 'Неверный пароль' });
     if (Date.now() < d.created_at + WITHDRAW_DELAY) return send(res, 400, { error: 'Вывод ещё не открыт', unlockAt: d.created_at + WITHDRAW_DELAY });
     const card = String(body.card ?? '').replace(/[\s-]/g, '');
@@ -901,6 +906,10 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
 <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rubFmt(d.amount)} ₽`}</div>
 <h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p></article>`;
     }
+  } else if (p === '/privacy' || p === '/offer') {
+    const doc = legalPage(p.slice(1), { site: new URL(PUBLIC_URL).host, url: PUBLIC_URL });
+    head = seoHead({ title: doc.title, description: doc.description, pathName: p });
+    body = `<article class="legal">${doc.html}</article>`;
   } else if (p === '/stats') {
     const st = fullStats();
     head = seoHead({ title: `Статистика — ${rubFmt(st.raised)} ₽ собрано · в ноль.`, pathName: '/stats',
@@ -928,6 +937,8 @@ function sitemap(res) {
   const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts ORDER BY id DESC LIMIT 45000').all();
   const urls = [`<url><loc>${PUBLIC_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
     `<url><loc>${PUBLIC_URL}/stats</loc><changefreq>daily</changefreq><priority>0.6</priority></url>`,
+    `<url><loc>${PUBLIC_URL}/offer</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`,
+    `<url><loc>${PUBLIC_URL}/privacy</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`,
     ...debts.map((d) => `<url><loc>${PUBLIC_URL}/d/${d.id}</loc><lastmod>${day(d.created_at)}</lastmod><changefreq>${d.open ? 'daily' : 'monthly'}</changefreq><priority>${d.open ? '0.8' : '0.3'}</priority></url>`)];
   res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=900' });
   res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
@@ -977,4 +988,5 @@ const server = http.createServer((req, res) => {
 });
 server.headersTimeout = 15000;
 server.requestTimeout = 20000;
+if (!operator().email) console.error('оферта/политика: не заполнены реквизиты OPERATOR_NAME / OPERATOR_INN / OPERATOR_EMAIL — см. .env.example');
 server.listen(PORT, HOST, () => console.log(`в ноль. → http://localhost:${PORT} · оплата: ${ANORE.key ? (ANORE.key.startsWith('an_test_') ? 'Anore (тест)' : 'Anore') : 'демо-режим'}`));

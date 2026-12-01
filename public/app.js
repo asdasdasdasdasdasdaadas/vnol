@@ -64,7 +64,8 @@ function setAuthMode(mode) {
   $('#nameRow').hidden = !reg;
   $('#authForm').password.autocomplete = reg ? 'new-password' : 'current-password';
   $('#authSubmit').textContent = reg ? 'Создать аккаунт' : 'Войти';
-  $('#authHint').textContent = reg ? 'Пароль — от 8 символов' : '';
+  // статичная строка без пользовательских данных
+  $('#authHint').innerHTML = reg ? 'Пароль — от 8 символов. Регистрируясь, ты принимаешь <a href="/offer" target="_blank">оферту</a> и <a href="/privacy" target="_blank">политику обработки данных</a>.' : '';
   $('#authErr').textContent = '';
   dlg.querySelectorAll('.tabs button').forEach((b) => {
     b.classList.toggle('on', b.dataset.mode === mode);
@@ -116,6 +117,7 @@ function currentRoute() {
   const h = location.hash;
   if (h && h !== '#' && h !== '#/') return h;
   if (/^\/stats\/?$/.test(location.pathname)) return '#/stats';
+  if (/^\/(offer|privacy)\/?$/.test(location.pathname)) return '#/legal';
   const m = location.pathname.match(/^\/d\/(\d{1,12})\/?$/);
   return m ? '#/d/' + m[1] : '#/';
 }
@@ -250,7 +252,10 @@ async function loadPayout(d) {
       <button class="btn" id="wdBtn" disabled></button>
     </div>
     <p class="payout-note">${last ? `Последний вывод: ${rub(last.amount)} ₽ на ${esc(last.card_mask)} — ${WD_STATUS[last.status] || esc(last.status)}`
-      : 'Вывод открывается через 7 дней после публикации. Поделись ссылкой — так долг закроется быстрее.'}</p>`;
+      : !p.enabled ? 'Собранное закреплено за твоим долгом. Вывод на карту скоро заработает — кнопка станет активной сама.'
+      : 'Вывод открывается через 7 дней после публикации.'}</p>
+    <button class="btn ghost share-own" id="shareOwn"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>${d.paid > 0 ? 'Поделиться успехом' : 'Поделиться долгом'} в Threads / Instagram</button>`;
+  $('#shareOwn').onclick = () => openShare({ kind: d.paid > 0 ? 'own' : 'new', debt: d });
   const btn = $('#wdBtn');
   clearInterval(cdTimer);
   const tick = () => {
@@ -259,7 +264,8 @@ async function loadPayout(d) {
     if (left > 0) { btn.className = 'btn wait'; btn.disabled = true; btn.textContent = `Вывод через ${fmtLeft(left)}`; return; }
     clearInterval(cdTimer);
     btn.className = 'btn';
-    if (p.inProgress) { btn.disabled = true; btn.textContent = 'Вывод обрабатывается'; }
+    if (!p.enabled) { btn.className = 'btn wait'; btn.disabled = true; btn.textContent = 'Вывод скоро'; }
+    else if (p.inProgress) { btn.disabled = true; btn.textContent = 'Вывод обрабатывается'; }
     else if (p.available < p.min) { btn.disabled = true; btn.textContent = `Вывод от ${rub(p.min)} ₽`; }
     else { btn.disabled = false; btn.textContent = `Вывести ${rub(p.available)} ₽`; btn.onclick = () => openWithdraw(d, p); }
   };
@@ -327,6 +333,7 @@ async function newView() {
       <label>История<textarea class="field" name="story" maxlength="1000" placeholder="Коротко и честно: откуда долг и зачем нужна помощь" required></textarea></label>
       <div class="err" id="err"></div>
       <button class="btn">Выложить</button>
+      <p class="form-note">Собранное можно вывести на карту через 7 дней после публикации. Публикуя долг, ты принимаешь <a href="/offer" target="_blank">оферту</a> и <a href="/privacy" target="_blank">политику обработки данных</a>.</p>
     </form></div>`;
   const amt = $('[name=amount]');
   amt.oninput = () => { const v = amt.value.replace(/\D/g, '').slice(0, 8); amt.value = v ? rub(Number(v)) : ''; };
@@ -360,7 +367,7 @@ async function meView() {
         <h3>${esc(d.title)}</h3>
         <div class="sum">${d.paid >= d.amount ? '<span class="zero">в ноль.</span>' : rub(d.amount - d.paid) + ' ₽'}</div>
         <div class="bar"><i data-w="${Math.min(100, d.paid / d.amount * 100)}"></i></div>
-        ${d.unlockAt > r.now ? `<div class="wd">вывод собранного — через ${daysLeft(d.unlockAt - r.now)}</div>` : d.available > 0 ? `<div class="wd ready">можно вывести ${rub(d.available)} ₽ →</div>` : ''}
+        ${d.unlockAt > r.now ? `<div class="wd">вывод собранного — через ${daysLeft(d.unlockAt - r.now)}</div>` : d.available > 0 && !d.payoutsOn ? `<div class="wd">${rub(d.available)} ₽ — вывод на карту скоро</div>` : d.available > 0 ? `<div class="wd ready">можно вывести ${rub(d.available)} ₽ →</div>` : ''}
       </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>`;
   view.querySelectorAll('.bar i[data-w]').forEach((i) => { i.style.width = Number(i.dataset.w) + '%'; });
 }
@@ -430,14 +437,16 @@ async function drawCard({ kind, amount, debt }) {
   ctx.fillStyle = '#1fa35b'; ctx.beginPath(); ctx.arc(P + lw + 16, 180, 11, 0, Math.PI * 2); ctx.fill();
 
   const left = Math.max(0, debt.amount - debt.paid), closed = left <= 0;
-  const head = kind === 'new' ? 'Я выложил свой долг' : closed ? 'Я закрыл чужой долг' : 'Я помог закрыть';
-  const sub = kind === 'new' ? 'помоги закрыть его' : closed ? 'теперь он в ноль 🎉' : 'чужой долг';
+  const helpers = debt.helpers || 0;
+  const head = kind === 'own' ? (closed ? 'Мой долг в ноль 🎉' : 'Мне уже помогли') : kind === 'new' ? 'Я выложил свой долг' : closed ? 'Я закрыл чужой долг' : 'Я помог закрыть';
+  const sub = kind === 'own' ? (helpers ? `${helpers} ${plural(helpers, 'человек', 'человека', 'человек')} — спасибо вам!` : 'спасибо всем, кто помог!')
+    : kind === 'new' ? 'помоги закрыть его' : closed ? 'теперь он в ноль 🎉' : 'чужой долг';
   ctx.fillStyle = '#141512'; ctx.font = '500 64px Unbounded';
   ctx.fillText(head, P, 640);
   ctx.fillStyle = '#6d6e68'; ctx.font = '400 50px Inter'; ctx.fillText(sub, P, 715);
 
   // большая сумма
-  const big = (kind === 'new' ? '' : '+') + rub(kind === 'new' ? debt.amount : amount);
+  const big = (kind === 'new' ? '' : '+') + rub(kind === 'new' ? debt.amount : kind === 'own' ? debt.paid : amount);
   const size = fitFont(ctx, big + ' ₽', 600, 'Unbounded', 260, W - P * 2);
   ctx.font = `600 ${size}px Unbounded`;
   ctx.fillStyle = kind === 'new' ? '#141512' : '#1fa35b'; ctx.fillText(big, P, 760 + size);
@@ -465,7 +474,7 @@ async function drawCard({ kind, amount, debt }) {
   const cw = ctx.measureText(cta).width;
   ctx.fillText(cta, (W - cw) / 2, H - 238);
   ctx.fillStyle = '#6d6e68'; ctx.font = '400 40px Inter';
-  const t2 = kind === 'new' ? 'любая сумма от 10 ₽ — уже помощь' : 'помоги и ты — от 10 ₽, без регистрации';
+  const t2 = kind === 'own' && !closed ? 'помоги закрыть — любая сумма от 10 ₽' : kind === 'new' ? 'любая сумма от 10 ₽ — уже помощь' : 'помоги и ты — от 10 ₽, без регистрации';
   ctx.fillText(t2, (W - ctx.measureText(t2).width) / 2, H - 100);
 }
 function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
@@ -473,14 +482,16 @@ function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.ro
 function shareText() {
   const { kind, amount, debt } = shareData;
   const url = `${location.origin}/d/${debt.id}`;
-  const t = kind === 'new' ? `Выложил свой долг на «в ноль.» — помогите закрыть, любая сумма от 10 ₽ 🙏`
+  const t = kind === 'own' ? (debt.paid >= debt.amount ? `Мой долг закрыт в ноль! Спасибо всем, кто помог 💚`
+      : `Мне уже помогли ${debt.helpers || ''} ${plural(debt.helpers || 0, 'человек', 'человека', 'человек')} — собрано ${rub(debt.paid)} ₽ из ${rub(debt.amount)} ₽. Помогите закрыть до конца 🙏`.replace('  ', ' '))
+    : kind === 'new' ? `Выложил свой долг на «в ноль.» — помогите закрыть, любая сумма от 10 ₽ 🙏`
     : debt.paid >= debt.amount ? `Закрыл чужой долг в ноль на «в ноль.» 🎉` : `Помог закрыть чужой долг на ${rub(amount)} ₽ на «в ноль.» 💚 Присоединяйся`;
   return { text: t, url };
 }
 async function openShare(data) {
   shareData = data;
-  $('#shareTitle').textContent = data.kind === 'new' ? 'Расскажи друзьям' : 'Похвастайся';
-  $('#shareReason').textContent = data.kind === 'new' ? 'Выложи в сторис — так долг закроется быстрее.' : 'Выложи в сторис — пусть и другие помогут.';
+  $('#shareTitle').textContent = data.kind === 'new' ? 'Расскажи друзьям' : data.kind === 'own' ? 'Поделись успехом' : 'Похвастайся';
+  $('#shareReason').textContent = data.kind === 'paid' ? 'Выложи в сторис — пусть и другие помогут.' : 'Выложи в сторис — так долг закроется быстрее.';
   const canFiles = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.png', { type: 'image/png' })] }));
   $('#shareNative').hidden = !canFiles;
   $('#shareHint').hidden = canFiles;
@@ -585,6 +596,10 @@ async function route() {
   if (h === '#/new') return newView();
   if (h === '#/me') return meView();
   if (h === '#/stats') return statsView();
+  if (h === '#/legal') { // текст оферты / политики отдаёт сервер — оставляем как есть
+    if (!view.querySelector('.legal')) { history.replaceState(null, '', '/'); return randomDebt(); }
+    return;
+  }
   if ((m = h.match(/^#\/paid\/(\d{1,12})$/))) return paidView(m[1]);
   if ((m = h.match(/^#\/d\/(\d{1,12})$/))) {
     if (current && current.id === Number(m[1]) && view.querySelector('.amount')) return history.replaceState(null, '', '/d/' + current.id);
