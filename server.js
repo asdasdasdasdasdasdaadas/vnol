@@ -115,6 +115,7 @@ db.exec(`
   );
   CREATE TABLE IF NOT EXISTS webhook_deliveries (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
+  CREATE TABLE IF NOT EXISTS guest_links (gid TEXT NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (gid, user_id)); -- браузер ↔ аккаунты, входившие с него
 `);
 
 // Миграция: помощь долгу №1 теперь копится (35 + 65 = право выложить долг)
@@ -397,7 +398,11 @@ function startSession(req, res, userId) {
   db.prepare('INSERT INTO sessions (token_hash, user_id, created_at) VALUES (?, ?, ?)').run(sha256(token), userId, Date.now());
   db.prepare('DELETE FROM sessions WHERE created_at < ?').run(Date.now() - SESSION_TTL);
   addCookie(res, cookie('sid', token, SESSION_TTL / 1000));
-  claimGuest(userId, guestIdOf(req));
+  // метка браузера: по ней узнаём автора, даже если он вышел и пытается погасить свой долг «гостем»
+  let gid = guestIdOf(req);
+  if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); }
+  db.prepare('INSERT OR IGNORE INTO guest_links (gid, user_id) VALUES (?, ?)').run(gid, userId);
+  claimGuest(userId, gid);
 }
 
 // ---------- HTTP-хелперы ----------
@@ -588,7 +593,11 @@ async function api(req, res, url) {
 
   if (route === 'GET /api/me') {
     const cfg = { fee: POST_FEE, minPay: MIN_PAY };
-    if (!user) return send(res, 200, { user: null, ...cfg, entryId: entryDebt(0)?.id || null, credit: creditOf(null, guestIdOf(req)) });
+    if (!user) {
+      const gid = guestIdOf(req);
+      const mineIds = gid ? db.prepare('SELECT user_id FROM guest_links WHERE gid = ?').all(gid).map((r) => r.user_id) : [];
+      return send(res, 200, { user: null, ...cfg, entryId: entryDebt(0)?.id || null, credit: creditOf(null, gid), mineIds });
+    }
     const open = openDebtOf(user.id);
     return send(res, 200, { user: { id: user.id, name: user.name, openDebt: open ? open.id : null,
       canPost: !open && (!!unusedFee(user.id) || nobodyToHelp(user.id)) }, ...cfg, entryId: entryDebt(user.id)?.id || null, credit: creditOf(user.id) });
@@ -673,7 +682,9 @@ async function api(req, res, url) {
 
     const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
     if (!d) return send(res, 404, { error: 'Нет такого долга' });
-    if (user && d.user_id === user.id) return send(res, 400, { error: 'Свой долг гасить нельзя' });
+    if ((user && d.user_id === user.id) || (!user && db.prepare('SELECT 1 FROM guest_links WHERE gid = ? AND user_id = ?').get(guestId, d.user_id))) {
+      return send(res, 400, { error: 'Свой долг пополнить нельзя' });
+    }
     const left = d.amount - d.paid;
     if (left <= 0) return send(res, 400, { error: 'Этот долг уже в ноль' });
     const asked = toInt(body.amount);

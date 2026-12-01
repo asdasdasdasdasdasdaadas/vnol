@@ -184,3 +184,13 @@ dialog#auth[open], dialog#wd[open] { animation: rise .35s cubic-bezier(.2,.8,.2,
 .seo-list a:hover { color: var(--green-deep); }
 .linkbtn { display: block; margin: 10px auto 0; background: none; border: 0; padding: 6px 10px; font: inherit; font-size: 14px; color: #8a8b85; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
 .linkbtn:hover { color: #c2412d; }
+.linkbtn.inline { display: inline; margin: 0; padding: 0; font-size: inherit; color: var(--green-deep); }
+dialog#share { margin: auto; border: 0; padding: 0; background: var(--card); color: var(--ink); border-radius: 28px; width: min(420px, calc(100% - 32px)); max-height: calc(100dvh - 24px); box-shadow: 0 30px 80px -20px rgba(0,0,0,.35); }
+dialog#share::backdrop { background: rgba(14,15,13,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+dialog#share[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
+#shareCanvas { display: block; width: auto; height: min(52dvh, 460px); aspect-ratio: 9 / 16; margin: 14px auto 16px; border-radius: 18px; box-shadow: 0 12px 40px -12px rgba(0,0,0,.25); }
+.share-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.share-btns .btn { height: 50px; width: 100%; }
+.share-btns #shareNative { grid-column: 1 / -1; }
+.btn.ghost { background: var(--bg); color: var(--ink); box-shadow: none; }
+.btn.ghost:hover { background: var(--green-soft); }

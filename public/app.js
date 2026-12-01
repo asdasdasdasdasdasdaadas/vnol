@@ -33,11 +33,11 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
-let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0;
+let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0;
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || [];
   const nav = $('#nav');
   nav.innerHTML = me
     ? `<a href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить долг</a>`
@@ -118,7 +118,8 @@ function currentRoute() {
   return m ? '#/d/' + m[1] : '#/';
 }
 
-function renderDebt(d) {
+// path — какой адрес показать: '/d/<id>' (по умолчанию) или '/' для ленты, чтобы обновление страницы давало новый случайный долг
+function renderDebt(d, path) {
   current = d;
   clearInterval(cdTimer);
   if (!d) {
@@ -129,7 +130,8 @@ function renderDebt(d) {
   const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
   const closed = left <= 0;
   const own = me && me.id === d.user_id;
-  history.replaceState(null, '', '/d/' + d.id);
+  const ownGuest = !me && mineIds.includes(d.user_id); // вышел из аккаунта, но это его долг
+  history.replaceState(null, '', path ?? '/d/' + d.id);
   document.title = `${d.title} — ${left ? `осталось ${rub(left)} ₽` : 'закрыт'} · в ноль.`;
   view.innerHTML = `<div class="debt">
     ${helpMode && !own && (!entryId || d.id === entryId) ? `<div class="meta helpnote"><span class="ava">1</span><b>${credit > 0 ? `Ты уже помог на ${rub(credit)} ₽ — докинь ещё ${rub(Math.max(minPay, fee - credit))} ₽` : `Помоги ${entryId ? 'этому долгу' : 'любому долгу'} от ${fee} ₽`}</b><span>— и выложишь свой</span></div>`
@@ -140,7 +142,7 @@ function renderDebt(d) {
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
-    ${own ? `<div id="payoutBox"></div>${d.paid === 0 ? '<button class="linkbtn" id="delBtn">Удалить долг</button>' : ''}` : closed ? '' : `
+    ${ownGuest ? '<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы вывести собранное.</p>' : own ? `<div id="payoutBox"></div>${d.paid === 0 ? '<button class="linkbtn" id="delBtn">Удалить долг</button>' : ''}` : closed ? '' : `
     <div class="pay">
       ${[...new Set([...(helpMode && credit > 0 && credit < fee ? [Math.max(minPay, fee - credit)] : []), 100, 500, 1000])].filter((v) => v <= left).slice(0, 3).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
       <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
@@ -157,6 +159,7 @@ function renderDebt(d) {
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
 
   if (own) loadPayout(d);
+  if ($('#ownLogin')) $('#ownLogin').onclick = () => openAuth({ mode: 'login', then: () => renderDebt(d) });
   if ($('#delBtn')) $('#delBtn').onclick = () => deleteDebt(d);
   view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
   $('#nextBtn').onclick = nextDebt;
@@ -210,13 +213,14 @@ async function afterPaid({ debt, amount, earnedPost, guest, help = helpMode }) {
   else if (earnedPost && !hadRight) toast(`${thanks} Теперь можешь выложить свой долг`);
   else if (credit > 0 && credit < fee && (!me || !me.canPost)) toast(`${thanks} Ещё ${rub(fee - credit)} ₽ этому долгу — и сможешь выложить свой`);
   else toast(thanks);
+  setTimeout(() => openShare({ kind: 'paid', amount, debt }), 900);
 }
 
-async function nextDebt() { renderDebt((await api('/debts/next?after=' + (current?.id || 0))).debt); }
-async function randomDebt() { renderDebt((await api('/debts/random?exclude=' + (current?.id || 0))).debt); }
+async function nextDebt() { renderDebt((await api('/debts/next?after=' + (current?.id || 0))).debt, '/'); }
+async function randomDebt() { renderDebt((await api('/debts/random?exclude=' + (current?.id || 0))).debt, '/'); }
 
 document.addEventListener('keydown', (e) => {
-  if (dlg.open || wdDlg.open || !/^#\/(d\/\d+)?$/.test(currentRoute()) || e.target.closest('input,textarea')) return;
+  if (dlg.open || wdDlg.open || shareDlg.open || !/^#\/(d\/\d+)?$/.test(currentRoute()) || e.target.closest('input,textarea')) return;
   if (e.key === 'ArrowRight') nextDebt();
   if (['r', 'R', 'к', 'К'].includes(e.key)) randomDebt();
 });
@@ -332,6 +336,7 @@ async function newView() {
       const r = await api('/debts', data);
       await loadMe(); loadStats(); toast('Долг опубликован');
       location.hash = '#/d/' + r.id;
+      try { const nd = (await api('/debts/' + r.id)).debt; setTimeout(() => openShare({ kind: 'new', debt: nd }), 700); } catch {}
     } catch (err) { $('#err').textContent = err.message; }
   };
 }
@@ -381,6 +386,122 @@ async function paidView(id) {
     <p class="lead center">Как только платёж подтвердится, он появится на долге.</p>
     <a class="btn" href="#/">На главную</a></div>`;
 }
+
+/* ---------- «Похвастаться»: картинка для сторис Instagram / Threads ---------- */
+const shareDlg = $('#share');
+let shareData = null;
+const SITE = location.host.replace(/^www\./, '');
+
+// Переносит текст по словам в заданную ширину, не больше maxLines строк
+function wrapLines(ctx, text, width, maxLines) {
+  const words = String(text).split(/\s+/); const lines = []; let line = '';
+  for (const w of words) {
+    const t = line ? line + ' ' + w : w;
+    if (ctx.measureText(t).width > width && line) { lines.push(line); line = w; } else line = t;
+  }
+  if (line) lines.push(line);
+  if (lines.length > maxLines) { lines.length = maxLines; lines[maxLines - 1] = lines[maxLines - 1].replace(/\s*\S*$/, '') + '…'; }
+  return lines;
+}
+// Подбирает размер шрифта, чтобы строка влезла в ширину
+function fitFont(ctx, text, weight, family, max, width) {
+  let size = max;
+  do { ctx.font = `${weight} ${size}px ${family}`; size -= 6; } while (ctx.measureText(text).width > width && size > 40);
+  return size + 6;
+}
+async function drawCard({ kind, amount, debt }) {
+  const c = $('#shareCanvas'), ctx = c.getContext('2d'), W = 1080, H = 1920, P = 96;
+  try { await Promise.all(['600 100px Unbounded', '500 100px Unbounded', '500 40px Inter', '400 40px Inter'].map((f) => document.fonts.load(f))); } catch {}
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = '#f8f7f3'; ctx.fillRect(0, 0, W, H);
+  const glow = ctx.createRadialGradient(W * 0.9, 120, 0, W * 0.9, 120, 900);
+  glow.addColorStop(0, 'rgba(31,163,91,.28)'); glow.addColorStop(1, 'rgba(31,163,91,0)');
+  ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+  const glow2 = ctx.createRadialGradient(0, H, 0, 0, H, 800);
+  glow2.addColorStop(0, 'rgba(31,163,91,.16)'); glow2.addColorStop(1, 'rgba(31,163,91,0)');
+  ctx.fillStyle = glow2; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'alphabetic';
+
+  // логотип
+  ctx.fillStyle = '#141512'; ctx.font = '600 60px Unbounded'; ctx.fillText('в ноль', P, 190);
+  const lw = ctx.measureText('в ноль').width;
+  ctx.fillStyle = '#1fa35b'; ctx.beginPath(); ctx.arc(P + lw + 16, 180, 11, 0, Math.PI * 2); ctx.fill();
+
+  const left = Math.max(0, debt.amount - debt.paid), closed = left <= 0;
+  const head = kind === 'new' ? 'Я выложил свой долг' : closed ? 'Я закрыл чужой долг' : 'Я помог закрыть';
+  const sub = kind === 'new' ? 'помоги закрыть его' : closed ? 'теперь он в ноль 🎉' : 'чужой долг';
+  ctx.fillStyle = '#141512'; ctx.font = '500 64px Unbounded';
+  ctx.fillText(head, P, 640);
+  ctx.fillStyle = '#6d6e68'; ctx.font = '400 50px Inter'; ctx.fillText(sub, P, 715);
+
+  // большая сумма
+  const big = (kind === 'new' ? '' : '+') + rub(kind === 'new' ? debt.amount : amount);
+  const size = fitFont(ctx, big + ' ₽', 600, 'Unbounded', 260, W - P * 2);
+  ctx.font = `600 ${size}px Unbounded`;
+  ctx.fillStyle = kind === 'new' ? '#141512' : '#1fa35b'; ctx.fillText(big, P, 760 + size);
+  const bw = ctx.measureText(big + ' ').width;
+  ctx.fillStyle = '#1fa35b'; ctx.fillText('₽', P + bw, 760 + size);
+
+  // название долга
+  let y = 760 + size + 130;
+  ctx.fillStyle = '#141512'; ctx.font = '500 52px Inter';
+  for (const l of wrapLines(ctx, `«${debt.title}»`, W - P * 2, 2)) { ctx.fillText(l, P, y); y += 66; }
+
+  // прогресс
+  y += 40;
+  const pct = Math.min(1, debt.paid / debt.amount);
+  ctx.fillStyle = '#e6e5df'; roundRect(ctx, P, y, W - P * 2, 22, 11); ctx.fill();
+  if (pct > 0) { ctx.fillStyle = '#1fa35b'; roundRect(ctx, P, y, Math.max(22, (W - P * 2) * pct), 22, 11); ctx.fill(); }
+  ctx.fillStyle = '#6d6e68'; ctx.font = '400 40px Inter';
+  ctx.fillText(closed ? `закрыт полностью · ${rub(debt.amount)} ₽` : `осталось ${rub(left)} ₽ из ${rub(debt.amount)} ₽`, P, y + 88);
+
+  // низ: призыв и адрес
+  const link = `${SITE}/d/${debt.id}`;
+  ctx.fillStyle = '#141512'; roundRect(ctx, P, H - 330, W - P * 2, 150, 75); ctx.fill();
+  ctx.fillStyle = '#ffffff'; ctx.font = '500 46px Unbounded';
+  const cta = closed ? `${SITE}` : link;
+  const cw = ctx.measureText(cta).width;
+  ctx.fillText(cta, (W - cw) / 2, H - 238);
+  ctx.fillStyle = '#6d6e68'; ctx.font = '400 40px Inter';
+  const t2 = kind === 'new' ? 'любая сумма от 10 ₽ — уже помощь' : 'помоги и ты — от 10 ₽, без регистрации';
+  ctx.fillText(t2, (W - ctx.measureText(t2).width) / 2, H - 100);
+}
+function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
+
+function shareText() {
+  const { kind, amount, debt } = shareData;
+  const url = `${location.origin}/d/${debt.id}`;
+  const t = kind === 'new' ? `Выложил свой долг на «в ноль.» — помогите закрыть, любая сумма от 10 ₽ 🙏`
+    : debt.paid >= debt.amount ? `Закрыл чужой долг в ноль на «в ноль.» 🎉` : `Помог закрыть чужой долг на ${rub(amount)} ₽ на «в ноль.» 💚 Присоединяйся`;
+  return { text: t, url };
+}
+async function openShare(data) {
+  shareData = data;
+  $('#shareTitle').textContent = data.kind === 'new' ? 'Расскажи друзьям' : 'Похвастайся';
+  $('#shareReason').textContent = data.kind === 'new' ? 'Выложи в сторис — так долг закроется быстрее.' : 'Выложи в сторис — пусть и другие помогут.';
+  const canFiles = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.png', { type: 'image/png' })] }));
+  $('#shareNative').hidden = !canFiles;
+  $('#shareHint').hidden = canFiles;
+  if (!shareDlg.open) shareDlg.showModal();
+  await drawCard(data);
+}
+const cardBlob = () => new Promise((res) => $('#shareCanvas').toBlob(res, 'image/png'));
+$('#shareNative').onclick = async () => {
+  const { text, url } = shareText();
+  const file = new File([await cardBlob()], 'v-nol.png', { type: 'image/png' });
+  try { await navigator.share({ files: [file], text: `${text} ${url}` }); } catch {}
+};
+$('#shareThreads').onclick = () => {
+  const { text, url } = shareText();
+  window.open(`https://www.threads.net/intent/post?text=${encodeURIComponent(`${text}\n${url}`)}`, '_blank', 'noopener');
+};
+$('#shareSave').onclick = () => {
+  const a = document.createElement('a');
+  a.href = $('#shareCanvas').toDataURL('image/png'); a.download = `v-nol-${shareData.debt.id}.png`;
+  document.body.append(a); a.click(); a.remove();
+};
+$('#shareClose').onclick = () => shareDlg.close();
+shareDlg.addEventListener('click', (e) => { if (e.target === shareDlg) shareDlg.close(); });
 
 /* ---------- Роутер ---------- */
 async function route() {

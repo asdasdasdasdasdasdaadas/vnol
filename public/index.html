@@ -60,5 +60,19 @@
     </form>
   </div>
 </dialog>
+<dialog id="share" aria-labelledby="shareTitle">
+  <div class="auth-in">
+    <button class="auth-close" id="shareClose" aria-label="Закрыть">✕</button>
+    <div class="auth-h" id="shareTitle">Похвастайся</div>
+    <p class="auth-reason" id="shareReason">Выложи в сторис — так долги закрываются быстрее.</p>
+    <canvas id="shareCanvas" width="1080" height="1920" aria-label="Картинка для сторис"></canvas>
+    <div class="share-btns">
+      <button class="btn" id="shareNative">Поделиться в сторис</button>
+      <button class="btn ghost" id="shareThreads">Threads</button>
+      <button class="btn ghost" id="shareSave">Скачать</button>
+    </div>
+    <p class="auth-hint" id="shareHint">В Instagram: скачай картинку → новая сторис → выбери её из галереи.</p>
+  </div>
+</dialog>
 </body>
 </html>
