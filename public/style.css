@@ -149,9 +149,9 @@ body.on-debt footer { display: none; }
 .helpnote-guest { margin-top: 10px; color: var(--muted); font-size: 13px; }
 
 /* Окно входа */
-dialog#auth { margin: auto; border: 0; padding: 0; background: var(--card); color: var(--ink); border-radius: 28px; width: min(440px, calc(100% - 32px)); box-shadow: 0 30px 80px -20px rgba(0,0,0,.35); }
-dialog#auth::backdrop { background: rgba(14,15,13,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-dialog#auth[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
+dialog#auth, dialog#wd { margin: auto; border: 0; padding: 0; background: var(--card); color: var(--ink); border-radius: 28px; width: min(440px, calc(100% - 32px)); box-shadow: 0 30px 80px -20px rgba(0,0,0,.35); }
+dialog#auth::backdrop, dialog#wd::backdrop { background: rgba(14,15,13,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+dialog#auth[open], dialog#wd[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .auth-in { padding: 28px clamp(20px, 5vw, 32px) 28px; position: relative; }
 .auth-close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--bg); cursor: pointer; font-size: 18px; color: var(--muted); }
 .auth-close:hover { color: var(--ink); }
@@ -161,8 +161,24 @@ dialog#auth[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .tabs { display: grid; grid-template-columns: 1fr 1fr; background: var(--bg); border-radius: 999px; padding: 4px; margin-bottom: 22px; }
 .tabs button { border: 0; background: none; border-radius: 999px; padding: 10px; font-weight: 500; font-size: 15px; color: var(--muted); cursor: pointer; transition: background .2s, color .2s; }
 .tabs button.on { background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
-#authForm { gap: 14px; }
-#authForm .field { box-shadow: none; background: var(--bg); }
-#authForm .field:focus { box-shadow: 0 0 0 1.5px var(--green); }
-#authForm .btn { height: 54px; }
+#authForm, #wdForm { gap: 14px; }
+#authForm .field, #wdForm .field { box-shadow: none; background: var(--bg); }
+#authForm .field:focus, #wdForm .field:focus { box-shadow: 0 0 0 1.5px var(--green); }
+#authForm .btn, #wdForm .btn { height: 54px; }
 .auth-hint { color: var(--muted); font-size: 13px; text-align: center; }
+
+/* Вывод денег автору долга */
+.payout { margin: clamp(16px, 4vh, 48px) auto 0; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 20px; padding: 10px 10px 10px 26px; border-radius: 999px; background: var(--card); box-shadow: var(--shadow); width: fit-content; max-width: 100%; }
+.payout .nums { display: flex; gap: 18px; font-size: 14px; color: var(--muted); }
+.payout .nums b { display: block; color: var(--ink); font-family: Unbounded, sans-serif; font-weight: 500; font-size: 17px; letter-spacing: -0.02em; }
+.payout .btn { height: 52px; }
+.payout .btn.wait { background: var(--line); color: var(--soft); cursor: default; font-variant-numeric: tabular-nums; }
+.payout-note { margin-top: 12px; color: var(--muted); font-size: 13px; }
+.row .wd { grid-column: 1 / -1; margin-top: -6px; color: var(--muted); font-size: 13px; }
+.row .wd.ready { color: var(--green-deep); }
+@media (max-width: 600px) { .payout { border-radius: 28px; padding: 14px; } .payout .btn { width: 100%; } }
+
+/* Предзаполненная сервером версия (для поисковиков и до загрузки скрипта) */
+.seo-list { list-style: none; margin: 32px auto 0; max-width: 560px; display: grid; gap: 8px; }
+.seo-list a { color: var(--soft); text-decoration: none; }
+.seo-list a:hover { color: var(--green-deep); }

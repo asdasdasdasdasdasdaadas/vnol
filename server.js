@@ -32,6 +32,9 @@ const MIN_PAY = 10;            // минимальный платёж, ₽
 const MAX_DEBT = 10_000_000;   // максимальная сумма долга, ₽
 const MAX_OPEN_DEBTS = 3;      // сколько открытых долгов может быть у одного человека
 const SESSION_TTL = 30 * 864e5;
+const WITHDRAW_DELAY = 7 * 864e5; // вывод собранного открывается через 7 дней после публикации долга
+const MIN_WITHDRAW = 500;         // минимум вывода на карту в Anore, ₽
+const MAX_WITHDRAW = 500_000;     // максимум одной выплаты на карту в Anore, ₽
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // ---------- База ----------
@@ -89,6 +92,20 @@ db.exec(`
     invoice_id INTEGER UNIQUE REFERENCES invoices(id),
     used_by_debt INTEGER,                         -- NULL = ещё не использовано
     created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS withdrawals (         -- выводы собранных денег автору долга
+    id INTEGER PRIMARY KEY,
+    debt_id INTEGER NOT NULL REFERENCES debts(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount INTEGER NOT NULL,
+    card_mask TEXT NOT NULL,                      -- полный номер карты не храним
+    status TEXT NOT NULL DEFAULT 'pending',       -- pending · approved · paid · rejected · failed
+    provider_id TEXT,                             -- id выплаты в Anore (WD-…)
+    fee INTEGER, net INTEGER,
+    error TEXT,
+    checked_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS webhook_deliveries (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
 `);
@@ -175,6 +192,14 @@ async function reconcile() {
       ORDER BY checked_at LIMIT 20`).all(now - 50e3);
     for (const inv of due) {
       await checkInvoice(inv);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    const payouts = db.prepare(`SELECT * FROM withdrawals WHERE status IN ('pending','approved') AND provider_id IS NOT NULL
+      AND checked_at < ? ORDER BY checked_at LIMIT 10`).all(now - 5 * 60e3);
+    for (const w of payouts) {
+      db.prepare('UPDATE withdrawals SET checked_at = ? WHERE id = ?').run(Date.now(), w.id);
+      try { const p = await anore('GET', `/payouts/${encodeURIComponent(w.provider_id)}`); setPayoutStatus(w.id, p.status); }
+      catch (e) { console.error(`check wd_${w.id}:`, e.message); }
       await new Promise((r) => setTimeout(r, 1000));
     }
   } finally { reconciling = false; }
@@ -303,6 +328,36 @@ const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? 
 const nobodyToHelp = (userId) => !db.prepare('SELECT 1 FROM debts WHERE paid < amount AND user_id != ? LIMIT 1').get(userId);
 const publicDebt = (id) => db.prepare(`${DEBT_SELECT} WHERE d.id = ?`).get(id);
 
+// ---------- Вывод денег автору долга ----------
+// Выводить можно только реально собранное (зачисленные платежи), минус уже выведенное или выводимое
+function payoutInfo(debt) {
+  const collected = db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE debt_id = ?').get(debt.id).s;
+  const reserved = db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM withdrawals WHERE debt_id = ? AND status IN ('pending','approved','paid')").get(debt.id).s;
+  const withdrawals = db.prepare('SELECT id, amount, card_mask, status, fee, net, created_at FROM withdrawals WHERE debt_id = ? ORDER BY id DESC LIMIT 10').all(debt.id);
+  return {
+    collected, available: Math.max(0, collected - reserved),
+    unlockAt: debt.created_at + WITHDRAW_DELAY, now: Date.now(),
+    min: MIN_WITHDRAW, inProgress: withdrawals.some((w) => w.status === 'pending' || w.status === 'approved'),
+    withdrawals,
+  };
+}
+const PAYOUT_STATUS = { pending: 'pending', created: 'pending', approved: 'approved', processing: 'approved', paid: 'paid', succeeded: 'paid', rejected: 'rejected', failed: 'rejected' };
+function setPayoutStatus(id, raw) {
+  const st = PAYOUT_STATUS[String(raw || '').toLowerCase()];
+  if (!st) return;
+  // из конечных статусов (paid / rejected) не уходим
+  db.prepare("UPDATE withdrawals SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN ('paid','rejected')").run(st, Date.now(), id);
+}
+function luhn(num) {
+  let sum = 0;
+  for (let i = 0; i < num.length; i++) {
+    let d = num.charCodeAt(num.length - 1 - i) - 48;
+    if (i % 2) { d *= 2; if (d > 9) d -= 9; }
+    sum += d;
+  }
+  return sum % 10 === 0;
+}
+
 // ---------- API ----------
 async function api(req, res, url) {
   const ip = clientIp(req);
@@ -322,6 +377,17 @@ async function api(req, res, url) {
     const body = parseJSON(raw);
     const delivery = cleanText(req.headers['anore-delivery-id'], 200);
     if (delivery && db.prepare('SELECT 1 FROM webhook_deliveries WHERE id = ?').get(delivery)) return send(res, 200, { ok: true });
+    const event = String(body.event || req.headers['anore-event'] || '');
+    if (event.startsWith('payout.')) {
+      const wm = /^wd_(\d+)$/.exec(String(body.externalId || ''));
+      const w = wm ? db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(Number(wm[1]))
+        : db.prepare('SELECT * FROM withdrawals WHERE provider_id = ?').get(String(body.id || ''));
+      if (w && (!w.provider_id || !body.id || w.provider_id === String(body.id))) {
+        setPayoutStatus(w.id, { 'payout.succeeded': 'paid', 'payout.failed': 'rejected' }[event] || body.status || (event === 'payout.processing' ? 'approved' : ''));
+      }
+      if (delivery) db.prepare('INSERT OR IGNORE INTO webhook_deliveries (id, created_at) VALUES (?, ?)').run(delivery, Date.now());
+      return send(res, 200, { ok: true });
+    }
     const m = /^inv_(\d+)$/.exec(String(body.orderId || ''));
     const inv = m && db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(m[1]));
     if (inv && inv.provider_id && inv.provider_id === String(body.id)) {
@@ -429,7 +495,8 @@ async function api(req, res, url) {
     if (!user) return needAuth();
     const debts = db.prepare(`${DEBT_SELECT} WHERE d.user_id = ? ORDER BY d.id DESC`).all(user.id);
     const given = db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE user_id = ?').get(user.id).s;
-    return send(res, 200, { debts, given });
+    for (const d of debts) { const p = payoutInfo(d); d.available = p.available; d.unlockAt = p.unlockAt; }
+    return send(res, 200, { debts, given, now: Date.now() });
   }
 
   let m;
@@ -492,6 +559,61 @@ async function api(req, res, url) {
     }
   }
 
+  // Вывод: состояние — только автору долга
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/payout$/))) {
+    if (!user) return needAuth();
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
+    return send(res, 200, payoutInfo(d));
+  }
+
+  // Вывод: заявка на карту. Пароль спрашиваем ещё раз — на случай угнанной сессии.
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/withdraw$/))) {
+    if (!user) return needAuth();
+    if (limited(`wd:${user.id}`, 5, 36e5) || limited(`wd:${ip}`, 10, 36e5)) return tooMany(res);
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
+    const u = db.prepare('SELECT pass FROM users WHERE id = ?').get(user.id);
+    const pw = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
+    if (!checkPassword(pw, u.pass)) return send(res, 403, { error: 'Неверный пароль' });
+    if (Date.now() < d.created_at + WITHDRAW_DELAY) return send(res, 400, { error: 'Вывод ещё не открыт', unlockAt: d.created_at + WITHDRAW_DELAY });
+    const card = String(body.card ?? '').replace(/[\s-]/g, '');
+    if (!/^\d{16,19}$/.test(card) || !luhn(card)) return send(res, 400, { error: 'Проверь номер карты' });
+
+    const wid = tx(() => {
+      const p = payoutInfo(d);
+      if (p.inProgress) return { error: 'Предыдущий вывод ещё обрабатывается' };
+      if (p.available < MIN_WITHDRAW) return { error: `Вывести можно от ${MIN_WITHDRAW} ₽` };
+      const amount = Math.min(p.available, MAX_WITHDRAW);
+      const r = db.prepare('INSERT INTO withdrawals (debt_id, user_id, amount, card_mask, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+        .run(d.id, user.id, amount, '•••• ' + card.slice(-4), Date.now(), Date.now());
+      return { id: Number(r.lastInsertRowid), amount };
+    });
+    if (wid.error) return send(res, 400, { error: wid.error });
+
+    if (!ANORE.key) { // демо-режим: «выплата» проходит сразу
+      db.prepare("UPDATE withdrawals SET status = 'paid', fee = 0, net = amount, updated_at = ? WHERE id = ?").run(Date.now(), wid.id);
+      return send(res, 200, { ok: true, amount: wid.amount, ...payoutInfo(d) });
+    }
+    try {
+      const p = await anore('POST', '/payouts', {
+        amount: wid.amount, method: 'card', address: card, externalId: `wd_${wid.id}`,
+        ...(ANORE.shopId ? { shopId: ANORE.shopId } : {}),
+      });
+      db.prepare('UPDATE withdrawals SET provider_id = ?, fee = ?, net = ?, updated_at = ? WHERE id = ?')
+        .run(String(p.id || ''), toInt(p.fee) || null, toInt(p.netRub) || null, Date.now(), wid.id);
+      setPayoutStatus(wid.id, p.status);
+      return send(res, 200, { ok: true, amount: wid.amount, ...payoutInfo(d) });
+    } catch (e) {
+      console.error(`payout wd_${wid.id}:`, e.message);
+      const msg = /\b403\b/.test(e.message) ? 'Выплаты пока не включены — напиши в поддержку сайта'
+        : /\b503\b/.test(e.message) ? 'Выплаты временно недоступны, попробуй позже'
+        : /\b400\b/.test(e.message) ? 'Платёжка не приняла заявку — проверь номер карты' : 'Не получилось создать выплату, попробуй позже';
+      db.prepare("UPDATE withdrawals SET status = 'failed', error = ?, updated_at = ? WHERE id = ?").run(e.message.slice(0, 300), Date.now(), wid.id);
+      return send(res, 502, { error: msg });
+    }
+  }
+
   // Статус счёта — только своего (по аккаунту или по метке гостя)
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/invoices\/(\d{1,12})$/))) {
     let inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(m[1]));
@@ -508,17 +630,105 @@ async function api(req, res, url) {
   send(res, 404, { error: 'Не найдено' });
 }
 
+// ---------- SEO: страницы с готовыми мета-тегами ----------
+const SITE_NAME = 'в ноль.';
+const SITE_DESC = 'Люди выкладывают свои долги, а другие гасят их частями — от 10 ₽, без регистрации. Один долг на экран: помоги и листай дальше.';
+const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const rubFmt = (n) => Math.round(n).toLocaleString('ru-RU').replace(/\u00a0|,/g, ' ');
+const clip = (t, n) => { t = String(t).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).replace(/\s+\S*$/, '') + '…' : t; };
+
+function seoHead({ title, description, pathName = '/', noindex = false, type = 'website', jsonld }) {
+  const url = PUBLIC_URL + pathName;
+  const tags = [
+    `<title>${escHtml(title)}</title>`,
+    `<meta name="description" content="${escHtml(description)}">`,
+    noindex ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="robots" content="index, follow, max-image-preview:large">',
+    `<link rel="canonical" href="${escHtml(url)}">`,
+    `<meta property="og:type" content="${type}">`,
+    `<meta property="og:site_name" content="${SITE_NAME}">`,
+    '<meta property="og:locale" content="ru_RU">',
+    `<meta property="og:title" content="${escHtml(title)}">`,
+    `<meta property="og:description" content="${escHtml(description)}">`,
+    `<meta property="og:url" content="${escHtml(url)}">`,
+    `<meta property="og:image" content="${PUBLIC_URL}/og.png">`,
+    '<meta property="og:image:width" content="1200">',
+    '<meta property="og:image:height" content="630">',
+    '<meta name="twitter:card" content="summary_large_image">',
+    `<meta name="twitter:title" content="${escHtml(title)}">`,
+    `<meta name="twitter:description" content="${escHtml(description)}">`,
+    `<meta name="twitter:image" content="${PUBLIC_URL}/og.png">`,
+  ];
+  if (jsonld) tags.push(`<script type="application/ld+json">${JSON.stringify(jsonld).replace(/</g, '\\u003c')}</script>`);
+  return tags.join('\n');
+}
+
+function renderPage(req, res, url) {
+  let status = 200, head, body = '';
+  const p = url.pathname.replace(/\/+$/, '') || '/';
+  let m;
+  if (p === '/' || p === '/index.html') {
+    const latest = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY d.id DESC LIMIT 20`).all();
+    head = seoHead({
+      title: 'в ноль. — помоги закрыть чужой долг', description: SITE_DESC,
+      jsonld: { '@context': 'https://schema.org', '@type': 'WebSite', name: SITE_NAME, url: PUBLIC_URL + '/', description: SITE_DESC, inLanguage: 'ru' },
+    });
+    body = `<section class="debt seo-pre"><h1 class="title display">Помоги закрыть чужой долг</h1><p class="story">${escHtml(SITE_DESC)}</p>
+${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d.id}">${escHtml(d.title)} — осталось ${rubFmt(d.amount - d.paid)} ₽</a></li>`).join('')}</ul>` : ''}</section>`;
+  } else if ((m = p.match(/^\/d\/(\d{1,12})$/))) {
+    const d = publicDebt(Number(m[1]));
+    if (!d) {
+      status = 404;
+      head = seoHead({ title: 'Долг не найден — в ноль.', description: SITE_DESC, pathName: p, noindex: true });
+    } else {
+      const left = Math.max(0, d.amount - d.paid);
+      const closed = left === 0;
+      const title = closed ? `${d.title} — закрыт в ноль. · в ноль.` : `${d.title} — осталось ${rubFmt(left)} ₽ · в ноль.`;
+      const description = clip(`${closed ? 'Долг закрыт полностью.' : `Осталось ${rubFmt(left)} ₽ из ${rubFmt(d.amount)} ₽.`} ${d.story}`, 160);
+      head = seoHead({ title, description, pathName: `/d/${d.id}`, type: 'article' });
+      body = `<article class="debt seo-pre"><div class="amount display">${closed ? '0' : rubFmt(left)} ₽</div>
+<div class="of">${closed ? 'закрыт полностью' : `осталось из ${rubFmt(d.amount)} ₽`}</div>
+<h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p></article>`;
+    }
+  } else if (p.startsWith('/paid/')) {
+    head = seoHead({ title: 'Проверяем оплату — в ноль.', description: SITE_DESC, pathName: '/', noindex: true });
+  } else {
+    status = 404;
+    head = seoHead({ title: 'Страница не найдена — в ноль.', description: SITE_DESC, pathName: '/', noindex: true });
+  }
+  const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
+    .replace('<!--SEO-->', head).replace('<!--PRERENDER-->', body);
+  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.end(req.method === 'HEAD' ? undefined : html);
+}
+
+function robots(res) {
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
+  res.end(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /paid/\n\nSitemap: ${PUBLIC_URL}/sitemap.xml\n`);
+}
+function sitemap(res) {
+  const day = (t) => new Date(t).toISOString().slice(0, 10);
+  const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts ORDER BY id DESC LIMIT 45000').all();
+  const urls = [`<url><loc>${PUBLIC_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
+    ...debts.map((d) => `<url><loc>${PUBLIC_URL}/d/${d.id}</loc><lastmod>${day(d.created_at)}</lastmod><changefreq>${d.open ? 'daily' : 'monthly'}</changefreq><priority>${d.open ? '0.8' : '0.3'}</priority></url>`)];
+  res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=900' });
+  res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
+}
+
 // ---------- Статика ----------
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
 function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+  if (url.pathname === '/robots.txt') return robots(res);
+  if (url.pathname === '/sitemap.xml') return sitemap(res);
   let rel;
   try { rel = decodeURIComponent(url.pathname); } catch { res.writeHead(400); return res.end(); }
-  let file = path.normalize(path.join(PUBLIC_DIR, rel));
+  const file = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!file.startsWith(PUBLIC_DIR + path.sep) && file !== PUBLIC_DIR) { res.writeHead(403); return res.end(); }
-  if (path.basename(file).startsWith('.') || !fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(PUBLIC_DIR, 'index.html'); // SPA
   const ext = path.extname(file);
-  res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+  if (ext === '.html' || !ext || path.basename(file).startsWith('.') || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+    return renderPage(req, res, url); // страницы сайта — с мета-тегами под каждую
+  }
+  res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': ext === '.png' || ext === '.svg' ? 'public, max-age=86400' : 'no-cache' });
   if (req.method === 'HEAD') return res.end();
   fs.createReadStream(file).pipe(res);
 }

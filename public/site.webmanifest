@@ -1,0 +1,14 @@
+{
+  "name": "в ноль.",
+  "short_name": "в ноль.",
+  "description": "Люди выкладывают свои долги, а другие гасят их частями.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f3",
+  "theme_color": "#f8f7f3",
+  "lang": "ru",
+  "icons": [
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/apple-touch-icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

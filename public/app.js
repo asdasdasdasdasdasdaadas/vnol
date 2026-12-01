@@ -42,7 +42,7 @@ async function loadMe() {
   nav.innerHTML = me
     ? `<a href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить долг</a>`
     : `<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить долг</a>`;
-  if (me) $('#out').onclick = async () => { await api('/logout', {}); await loadMe(); history.replaceState(null, '', '#/'); current = null; route(); };
+  if (me) $('#out').onclick = async () => { await api('/logout', {}); await loadMe(); history.replaceState(null, '', '/'); current = null; route(); };
   else $('#loginBtn').onclick = () => openAuth({ mode: 'login' });
 }
 async function loadStats() {
@@ -110,8 +110,17 @@ $('#authForm').onsubmit = async (e) => {
 };
 
 /* ---------- Экран долга ---------- */
+// Адрес страницы: долги живут по /d/<id> (их видят поисковики), остальное — через #/
+function currentRoute() {
+  const h = location.hash;
+  if (h && h !== '#' && h !== '#/') return h;
+  const m = location.pathname.match(/^\/d\/(\d{1,12})\/?$/);
+  return m ? '#/d/' + m[1] : '#/';
+}
+
 function renderDebt(d) {
   current = d;
+  clearInterval(cdTimer);
   if (!d) {
     view.innerHTML = `<div class="empty"><h1 class="page-h display">Все долги <em>в ноль.</em></h1>
       <p class="lead">Открытых долгов нет. Можно выложить свой.</p><a class="btn" href="#/new">Выложить долг</a></div>`;
@@ -120,7 +129,8 @@ function renderDebt(d) {
   const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
   const closed = left <= 0;
   const own = me && me.id === d.user_id;
-  history.replaceState(null, '', '#/d/' + d.id);
+  history.replaceState(null, '', '/d/' + d.id);
+  document.title = `${d.title} — ${left ? `осталось ${rub(left)} ₽` : 'закрыт'} · в ноль.`;
   view.innerHTML = `<div class="debt">
     ${helpMode ? `<div class="meta helpnote"><span class="ava">1</span><b>Помоги любому долгу от ${fee} ₽</b><span>— и выложишь свой</span></div>`
       : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><b>${esc(d.author)}</b><span>долг №${d.id}</span></div>`}
@@ -130,7 +140,7 @@ function renderDebt(d) {
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
-    ${closed ? '' : own ? '<p class="mine">Это твой долг. Поделись ссылкой — так закроется быстрее.</p>' : `
+    ${own ? '<div id="payoutBox"></div>' : closed ? '' : `
     <div class="pay">
       ${[100, 500, 1000].filter((v) => v <= left).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
       <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
@@ -146,6 +156,7 @@ function renderDebt(d) {
   bar.style.width = '0';
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
 
+  if (own) loadPayout(d);
   view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
   $('#nextBtn').onclick = nextDebt;
   $('#rndBtn').onclick = randomDebt;
@@ -192,10 +203,82 @@ async function nextDebt() { renderDebt((await api('/debts/next?after=' + (curren
 async function randomDebt() { renderDebt((await api('/debts/random?exclude=' + (current?.id || 0))).debt); }
 
 document.addEventListener('keydown', (e) => {
-  if (dlg.open || !/^#\/(d\/\d+)?$/.test(location.hash || '#/') || e.target.closest('input,textarea')) return;
+  if (dlg.open || wdDlg.open || !/^#\/(d\/\d+)?$/.test(currentRoute()) || e.target.closest('input,textarea')) return;
   if (e.key === 'ArrowRight') nextDebt();
   if (['r', 'R', 'к', 'К'].includes(e.key)) randomDebt();
 });
+
+/* ---------- Вывод собранного автору долга ---------- */
+let cdTimer = null;
+const WD_STATUS = { pending: 'в обработке', approved: 'принят в работу', paid: 'выплачено ✓', rejected: 'отклонён, деньги вернулись на баланс', failed: 'не создан' };
+const pad2 = (n) => String(n).padStart(2, '0');
+function fmtLeft(ms) {
+  const t = Math.ceil(ms / 1000), d = Math.floor(t / 86400);
+  return `${d ? d + ' д ' : ''}${pad2(Math.floor(t % 86400 / 3600))}:${pad2(Math.floor(t % 3600 / 60))}:${pad2(t % 60)}`;
+}
+const daysLeft = (ms) => { const n = Math.max(1, Math.ceil(ms / 864e5)); return `${n} ${plural(n, 'день', 'дня', 'дней')}`; };
+
+async function loadPayout(d) {
+  const box = $('#payoutBox');
+  if (!box) return;
+  let p;
+  try { p = await api(`/debts/${d.id}/payout`); } catch { box.innerHTML = '<p class="mine">Это твой долг. Поделись ссылкой — так закроется быстрее.</p>'; return; }
+  if (!box.isConnected || current !== d) return;
+  const skew = Date.now() - p.now; // поправка на часы устройства — время считает сервер
+  const last = p.withdrawals[0];
+  box.innerHTML = `<div class="payout">
+      <div class="nums"><span><b>${rub(p.collected)} ₽</b>собрано</span><span><b>${rub(p.available)} ₽</b>можно вывести</span></div>
+      <button class="btn" id="wdBtn" disabled></button>
+    </div>
+    <p class="payout-note">${last ? `Последний вывод: ${rub(last.amount)} ₽ на ${esc(last.card_mask)} — ${WD_STATUS[last.status] || esc(last.status)}`
+      : 'Вывод открывается через 7 дней после публикации. Поделись ссылкой — так долг закроется быстрее.'}</p>`;
+  const btn = $('#wdBtn');
+  clearInterval(cdTimer);
+  const tick = () => {
+    if (!btn.isConnected) return clearInterval(cdTimer);
+    const left = p.unlockAt - (Date.now() - skew);
+    if (left > 0) { btn.className = 'btn wait'; btn.disabled = true; btn.textContent = `Вывод через ${fmtLeft(left)}`; return; }
+    clearInterval(cdTimer);
+    btn.className = 'btn';
+    if (p.inProgress) { btn.disabled = true; btn.textContent = 'Вывод обрабатывается'; }
+    else if (p.available < p.min) { btn.disabled = true; btn.textContent = `Вывод от ${rub(p.min)} ₽`; }
+    else { btn.disabled = false; btn.textContent = `Вывести ${rub(p.available)} ₽`; btn.onclick = () => openWithdraw(d, p); }
+  };
+  tick();
+  cdTimer = setInterval(tick, 1000);
+}
+
+const wdDlg = $('#wd');
+let wdDebt = null;
+function openWithdraw(d, p) {
+  wdDebt = d;
+  const sum = Math.min(p.available, 500000);
+  $('#wdReason').textContent = `${rub(sum)} ₽ уйдут на твою карту. Статус выплаты появится на странице долга.`;
+  $('#wdSubmit').textContent = `Вывести ${rub(sum)} ₽`;
+  $('#wdErr').textContent = '';
+  wdDlg.showModal();
+  setTimeout(() => $('#wdForm').card.focus(), 30);
+}
+function closeWithdraw() { if (wdDlg.open) wdDlg.close(); const f = $('#wdForm'); f.card.value = ''; f.password.value = ''; }
+$('#wdClose').onclick = closeWithdraw;
+wdDlg.addEventListener('cancel', (e) => { e.preventDefault(); closeWithdraw(); });
+wdDlg.addEventListener('click', (e) => { if (e.target === wdDlg) closeWithdraw(); });
+$('#wdForm').card.oninput = (e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 19); e.target.value = v.replace(/(\d{4})(?=\d)/g, '$1 '); };
+$('#wdForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target, btn = $('#wdSubmit');
+  const card = f.card.value.replace(/\D/g, '');
+  if (card.length < 16) return ($('#wdErr').textContent = 'Проверь номер карты');
+  if (!f.password.value) return ($('#wdErr').textContent = 'Введи пароль');
+  btn.disabled = true;
+  try {
+    const r = await api(`/debts/${wdDebt.id}/withdraw`, { card, password: f.password.value });
+    closeWithdraw();
+    toast(`Заявка на вывод ${rub(r.amount)} ₽ создана`);
+    if (current && current.id === wdDebt.id) loadPayout(current);
+  } catch (err) { $('#wdErr').textContent = err.message; }
+  finally { btn.disabled = false; }
+};
 
 /* ---------- Выложить долг: помощь → форма ---------- */
 async function newView() {
@@ -205,11 +288,12 @@ async function newView() {
       mode: 'register',
       reason: 'Чтобы выложить долг, нужен аккаунт — это 20 секунд.',
       then: () => newView(),
-      cancel: () => { if (location.hash === '#/new') history.replaceState(null, '', current ? '#/d/' + current.id : '#/'); },
+      cancel: () => { if (location.hash === '#/new') history.replaceState(null, '', current ? '/d/' + current.id : '/'); },
     });
   }
   if (!me.canPost) { helpMode = true; current = null; return randomDebt(); }
-  history.replaceState(null, '', '#/new');
+  history.replaceState(null, '', '/#/new');
+  document.title = 'Выложить долг · в ноль.';
   view.innerHTML = `<div class="narrow">
     <div class="steps"><span class="done">1 · Помог ✓</span><span class="on">2 · Долг</span></div>
     <h1 class="page-h display">Твой долг<em>.</em></h1>
@@ -251,6 +335,7 @@ async function meView() {
         <h3>${esc(d.title)}</h3>
         <div class="sum">${d.paid >= d.amount ? '<span class="zero">в ноль.</span>' : rub(d.amount - d.paid) + ' ₽'}</div>
         <div class="bar"><i data-w="${Math.min(100, d.paid / d.amount * 100)}"></i></div>
+        ${d.unlockAt > r.now ? `<div class="wd">вывод собранного — через ${daysLeft(d.unlockAt - r.now)}</div>` : d.available > 0 ? `<div class="wd ready">можно вывести ${rub(d.available)} ₽ →</div>` : ''}
       </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>`;
   view.querySelectorAll('.bar i[data-w]').forEach((i) => { i.style.width = Number(i.dataset.w) + '%'; });
 }
@@ -281,13 +366,14 @@ async function paidView(id) {
 
 /* ---------- Роутер ---------- */
 async function route() {
-  const h = location.hash || '#/';
+  const h = currentRoute();
+  clearInterval(cdTimer);
   helpMode = false;
   document.body.classList.toggle('on-debt', /^#\/(d\/\d+)?$/.test(h) || h === '#/new');
   window.scrollTo(0, 0);
   let m;
   if (h === '#/login' || h === '#/register') {
-    history.replaceState(null, '', '#/');
+    history.replaceState(null, '', '/');
     await randomDebt();
     if (!me) openAuth({ mode: h.slice(2) });
     return;
