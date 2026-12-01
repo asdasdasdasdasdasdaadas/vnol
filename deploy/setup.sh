@@ -236,10 +236,15 @@ $DOMAIN {
 }
 EOF
 } > $CADDYFILE
+caddy fmt --overwrite $CADDYFILE >/dev/null 2>&1 || true
 install -d -o caddy -g caddy /var/log/caddy
-caddy validate --config $CADDYFILE --adapter caddyfile >/dev/null
+caddy validate --config $CADDYFILE --adapter caddyfile >/dev/null 2>&1 || { caddy validate --config $CADDYFILE --adapter caddyfile; die "Ошибка в Caddyfile"; }
+# validate запускался от root и мог создать файл лога от root — отдаём его Caddy
+chown -R caddy:caddy /var/log/caddy
 systemctl enable -q caddy
-systemctl reload caddy 2>/dev/null || systemctl restart caddy
+systemctl restart caddy
+sleep 2
+systemctl is-active -q caddy || { journalctl -u caddy -n 20 --no-pager; die "Caddy не запустился — причина выше"; }
 
 # ── 8. Файрвол ───────────────────────────────────────────────────────────────
 if [[ $FIREWALL -eq 1 ]]; then
