@@ -1,0 +1,14 @@
+{
+  "name": "vnol",
+  "version": "1.0.0",
+  "description": "в ноль. — люди выкладывают долги, другие гасят их частями",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "backup": "node deploy/backup.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "private": true
+}

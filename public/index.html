@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#f8f7f3">
+<title>в ноль.</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="logo" href="#/">в ноль<b>.</b></a>
+    <nav id="nav"></nav>
+  </div>
+</header>
+<main><div class="wrap" id="view"></div></main>
+<footer><div class="wrap"><span>в ноль. — долги, которые закрывают вместе</span><span id="stats"></span></div></footer>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<dialog id="auth" aria-labelledby="authTitle">
+  <div class="auth-in">
+    <button class="auth-close" id="authClose" aria-label="Закрыть">✕</button>
+    <div class="auth-h" id="authTitle">Вход</div>
+    <p class="auth-reason" id="authReason"></p>
+    <div class="tabs" role="tablist">
+      <button type="button" data-mode="login" role="tab">Вход</button>
+      <button type="button" data-mode="register" role="tab">Регистрация</button>
+    </div>
+    <form id="authForm" novalidate>
+      <label id="nameRow">Имя<input class="field" name="name" autocomplete="given-name" maxlength="40"></label>
+      <label>Почта<input class="field" name="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <label>Пароль<input class="field" name="password" type="password" minlength="8" maxlength="128" required></label>
+      <div class="err" id="authErr"></div>
+      <button class="btn" id="authSubmit">Войти</button>
+      <p class="auth-hint" id="authHint"></p>
+    </form>
+  </div>
+</dialog>
+</body>
+</html>
