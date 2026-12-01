@@ -75,7 +75,7 @@ db.exec(`
     guest_id TEXT,                                -- метка гостя из cookie
     debt_id INTEGER NOT NULL REFERENCES debts(id),
     amount INTEGER NOT NULL,
-    earn_post INTEGER NOT NULL DEFAULT 0,         -- даст ли право выложить свой долг
+    earn_post INTEGER NOT NULL DEFAULT 0,         -- 0 не в счёт · 1 копится к праву выложить долг · 2 сразу даёт право (закрыл долг)
     status TEXT NOT NULL DEFAULT 'new',           -- new · paid · expired · failed
     provider_id TEXT,
     checked_at INTEGER NOT NULL DEFAULT 0,
@@ -116,6 +116,16 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS webhook_deliveries (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 `);
+
+// Миграция: помощь долгу №1 теперь копится (35 + 65 = право выложить долг)
+try { db.exec('ALTER TABLE invoices ADD COLUMN credit_used INTEGER NOT NULL DEFAULT 0'); } catch {}
+if (!db.prepare("SELECT 1 FROM kv WHERE k = 'mig_credit'").get()) {
+  db.exec('UPDATE invoices SET credit_used = 1 WHERE id IN (SELECT invoice_id FROM fees WHERE invoice_id IS NOT NULL)');
+  // старые мелкие помощи долгу №1 (меньше 100 ₽) тоже начинают копиться
+  db.prepare("UPDATE invoices SET earn_post = 1 WHERE debt_id = ? AND earn_post = 0 AND status = 'paid' AND credit_used = 0")
+    .run(Number(process.env.ENTRY_DEBT_ID) || 1);
+  db.prepare("INSERT INTO kv (k, v) VALUES ('mig_credit', '1')").run();
+}
 
 function tx(fn) {
   db.exec('BEGIN IMMEDIATE');
@@ -246,6 +256,35 @@ function verifyAnoreSignature(raw, signature) {
 }
 
 // Зачисляет оплаченный счёт ровно один раз: деньги на долг + право на публикацию
+// Право выложить долг: помощь (долгу №ENTRY_DEBT_ID) копится, как только набралось POST_FEE ₽ — одно право.
+// Вызывать внутри транзакции.
+function grantFees(userId) {
+  const pool = db.prepare("SELECT id, amount, earn_post FROM invoices WHERE user_id = ? AND status = 'paid' AND earn_post > 0 AND credit_used = 0 ORDER BY id").all(userId);
+  let acc = 0, batch = [];
+  for (const inv of pool) {
+    acc += inv.amount; batch.push(inv.id);
+    if (acc >= POST_FEE || inv.earn_post === 2) {
+      db.prepare('INSERT OR IGNORE INTO fees (user_id, invoice_id, created_at) VALUES (?, ?, ?)').run(userId, inv.id, Date.now());
+      db.prepare(`UPDATE invoices SET credit_used = 1 WHERE id IN (${batch.map(() => '?').join(',')})`).run(...batch);
+      acc = 0; batch = [];
+    }
+  }
+}
+// Сколько уже накоплено к праву выложить долг (аккаунт или гость)
+function creditOf(userId, guestId) {
+  const where = userId ? 'user_id = ?' : 'user_id IS NULL AND guest_id = ?';
+  const key = userId || guestId;
+  if (!key) return 0;
+  const r = db.prepare(`SELECT COALESCE(SUM(amount),0) AS s, MAX(earn_post) AS m FROM invoices WHERE ${where} AND status = 'paid' AND earn_post > 0 AND credit_used = 0`).get(key);
+  return r.m === 2 ? POST_FEE : Math.min(r.s, POST_FEE);
+}
+// Заработал ли этот счёт право (для ответа после оплаты)
+function earnedBy(inv) {
+  if (!inv.earn_post || inv.status !== 'paid') return false;
+  if (inv.user_id) return !!db.prepare('SELECT 1 FROM fees WHERE invoice_id = ?').get(inv.id);
+  return creditOf(null, inv.guest_id) >= POST_FEE; // гость: засчитается после регистрации
+}
+
 function settleInvoice(invId) {
   const done = tx(() => {
     const changed = db.prepare("UPDATE invoices SET status = 'paid', paid_at = ? WHERE id = ? AND status != 'paid'").run(Date.now(), invId).changes;
@@ -254,9 +293,7 @@ function settleInvoice(invId) {
     db.prepare('INSERT INTO payments (invoice_id, debt_id, user_id, guest_id, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(inv.id, inv.debt_id, inv.user_id, inv.guest_id, inv.amount, Date.now());
     db.prepare('UPDATE debts SET paid = paid + ? WHERE id = ?').run(inv.amount, inv.debt_id);
-    if (inv.earn_post && inv.user_id) {
-      db.prepare('INSERT OR IGNORE INTO fees (user_id, invoice_id, created_at) VALUES (?, ?, ?)').run(inv.user_id, inv.id, Date.now());
-    }
+    if (inv.earn_post && inv.user_id) grantFees(inv.user_id);
     return inv;
   });
   if (!done) return;
@@ -312,9 +349,7 @@ function claimGuest(userId, guestId) {
   tx(() => {
     db.prepare('UPDATE invoices SET user_id = ? WHERE guest_id = ? AND user_id IS NULL').run(userId, guestId);
     db.prepare('UPDATE payments SET user_id = ? WHERE guest_id = ? AND user_id IS NULL').run(userId, guestId);
-    db.prepare(`INSERT OR IGNORE INTO fees (user_id, invoice_id, created_at)
-      SELECT ?, id, ? FROM invoices WHERE user_id = ? AND guest_id = ? AND status = 'paid' AND earn_post = 1`)
-      .run(userId, Date.now(), userId, guestId);
+    grantFees(userId);
   });
 }
 
@@ -553,10 +588,10 @@ async function api(req, res, url) {
 
   if (route === 'GET /api/me') {
     const cfg = { fee: POST_FEE, minPay: MIN_PAY };
-    if (!user) return send(res, 200, { user: null, ...cfg, entryId: entryDebt(0)?.id || null });
+    if (!user) return send(res, 200, { user: null, ...cfg, entryId: entryDebt(0)?.id || null, credit: creditOf(null, guestIdOf(req)) });
     const open = openDebtOf(user.id);
     return send(res, 200, { user: { id: user.id, name: user.name, openDebt: open ? open.id : null,
-      canPost: !open && (!!unusedFee(user.id) || nobodyToHelp(user.id)) }, ...cfg, entryId: entryDebt(user.id)?.id || null });
+      canPost: !open && (!!unusedFee(user.id) || nobodyToHelp(user.id)) }, ...cfg, entryId: entryDebt(user.id)?.id || null, credit: creditOf(user.id) });
   }
 
   // Публикация долга
@@ -647,13 +682,14 @@ async function api(req, res, url) {
     // Помощь от POST_FEE ₽ (или закрытие долга целиком) даёт право выложить свой долг один раз
     // …но только если это долг №ENTRY_DEBT_ID (пока он открыт)
     const entry = entryDebt(user ? user.id : 0);
-    const earnPost = (amount >= POST_FEE || amount === left) && (!entry || entry.id === d.id) ? 1 : 0;
+    const earnPost = !entry || entry.id === d.id ? (amount === left ? 2 : 1) : 0; // любая сумма копится
     const invId = Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(user ? user.id : null, guestId, d.id, amount, earnPost, Date.now()).lastInsertRowid);
 
     if (!ANORE.key) { // демо-режим
       settleInvoice(invId);
-      return send(res, 200, { debt: publicDebt(d.id), paid: amount, earnedPost: !!earnPost, guest: !user });
+      const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
+      return send(res, 200, { debt: publicDebt(d.id), paid: amount, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
     }
     try {
       const p = await anore('POST', '/payments', {
@@ -767,7 +803,7 @@ async function api(req, res, url) {
       await checkInvoice(inv);
       inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(inv.id);
     }
-    return send(res, 200, { status: inv.status, amount: inv.amount, earnedPost: !!inv.earn_post, guest: !inv.user_id, debt: publicDebt(inv.debt_id) });
+    return send(res, 200, { status: inv.status, amount: inv.amount, earnedPost: earnedBy(inv), credit: creditOf(inv.user_id, inv.guest_id), guest: !inv.user_id, debt: publicDebt(inv.debt_id) });
   }
 
   send(res, 404, { error: 'Не найдено' });

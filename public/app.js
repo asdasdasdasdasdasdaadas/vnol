@@ -33,11 +33,11 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
-let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null;
+let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0;
 
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null;
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0;
   const nav = $('#nav');
   nav.innerHTML = me
     ? `<a href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить долг</a>`
@@ -132,7 +132,7 @@ function renderDebt(d) {
   history.replaceState(null, '', '/d/' + d.id);
   document.title = `${d.title} — ${left ? `осталось ${rub(left)} ₽` : 'закрыт'} · в ноль.`;
   view.innerHTML = `<div class="debt">
-    ${helpMode && !own && (!entryId || d.id === entryId) ? `<div class="meta helpnote"><span class="ava">1</span><b>Помоги ${entryId ? 'этому долгу' : 'любому долгу'} от ${fee} ₽</b><span>— и выложишь свой</span></div>`
+    ${helpMode && !own && (!entryId || d.id === entryId) ? `<div class="meta helpnote"><span class="ava">1</span><b>${credit > 0 ? `Ты уже помог на ${rub(credit)} ₽ — докинь ещё ${rub(Math.max(minPay, fee - credit))} ₽` : `Помоги ${entryId ? 'этому долгу' : 'любому долгу'} от ${fee} ₽`}</b><span>— и выложишь свой</span></div>`
       : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><b>${esc(d.author)}</b><span>долг №${d.id}</span></div>`}
     <div class="amount display">${closed ? '<span class="zero">0</span>' : rub(left)}<span class="cur"> ₽</span></div>
     <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rub(d.amount)} ₽`}</div>
@@ -142,7 +142,7 @@ function renderDebt(d) {
     <p class="story">${esc(d.story)}</p>
     ${own ? `<div id="payoutBox"></div>${d.paid === 0 ? '<button class="linkbtn" id="delBtn">Удалить долг</button>' : ''}` : closed ? '' : `
     <div class="pay">
-      ${[100, 500, 1000].filter((v) => v <= left).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
+      ${[...new Set([...(helpMode && credit > 0 && credit < fee ? [Math.max(minPay, fee - credit)] : []), 100, 500, 1000])].filter((v) => v <= left).slice(0, 3).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
       <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
       <button class="btn" id="payBtn">Погасить</button>
     </div>`}
@@ -200,14 +200,16 @@ async function pay() {
 
 async function afterPaid({ debt, amount, earnedPost, guest, help = helpMode }) {
   const hadRight = me && me.canPost;
-  if (earnedPost && me) await loadMe();
+  await loadMe();
   loadStats();
   if (help && earnedPost && me) { helpMode = false; toast('Спасибо! Теперь выложи свой долг'); location.hash = '#/new'; return; }
-  helpMode = false;
+  helpMode = !!help && !earnedPost && credit > 0 && credit < fee; // не добрал до права — оставляем подсказку «докинь ещё»
   renderDebt(debt);
   const thanks = debt.paid >= debt.amount ? 'Долг в ноль. Ты закрыл его 🎉' : `+${rub(amount)} ₽. Спасибо!`;
   if (guest && earnedPost) toast(`${thanks} Хочешь выложить свой долг — зарегистрируйся, помощь засчитается`);
-  else toast(earnedPost && !hadRight ? `${thanks} Теперь можешь выложить свой долг` : thanks);
+  else if (earnedPost && !hadRight) toast(`${thanks} Теперь можешь выложить свой долг`);
+  else if (credit > 0 && credit < fee && (!me || !me.canPost)) toast(`${thanks} Ещё ${rub(fee - credit)} ₽ этому долгу — и сможешь выложить свой`);
+  else toast(thanks);
 }
 
 async function nextDebt() { renderDebt((await api('/debts/next?after=' + (current?.id || 0))).debt); }
