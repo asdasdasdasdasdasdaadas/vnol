@@ -285,7 +285,7 @@ async function api(req, res, url) {
     try { raw = await readRaw(req); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
   }
 
-  // Вебхук Anore: проверяем подпись, повторы игнорируем
+  // Вебхук Anore (payment.succeeded / payment.canceled / payment.expired): проверяем подпись, повторы игнорируем
   if (route === 'POST /api/anore/webhook') {
     if (!verifyAnoreSignature(raw, req.headers['anore-signature'])) return send(res, 401, { error: 'bad signature' });
     const body = parseJSON(raw);
@@ -295,7 +295,7 @@ async function api(req, res, url) {
     const inv = m && db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(m[1]));
     if (inv && inv.provider_id && inv.provider_id === String(body.id)) {
       if (body.event === 'payment.succeeded' && Number(body.rubAmount ?? body.amount) >= inv.amount) settleInvoice(inv.id);
-      if (body.event === 'payment.expired') db.prepare("UPDATE invoices SET status = 'expired' WHERE id = ? AND status = 'new'").run(inv.id);
+      if (body.event === 'payment.expired' || body.event === 'payment.canceled') db.prepare("UPDATE invoices SET status = 'expired' WHERE id = ? AND status = 'new'").run(inv.id);
     }
     if (delivery) db.prepare('INSERT OR IGNORE INTO webhook_deliveries (id, created_at) VALUES (?, ?)').run(delivery, Date.now());
     return send(res, 200, { ok: true });
@@ -471,7 +471,7 @@ async function api(req, res, url) {
       try {
         const p = await anore('GET', `/payments/${encodeURIComponent(inv.provider_id)}`);
         if (p.status === 'paid' && Number(p.rubAmount ?? p.amount) >= inv.amount) settleInvoice(inv.id);
-        else if (p.status === 'expired') db.prepare("UPDATE invoices SET status = 'expired' WHERE id = ? AND status = 'new'").run(inv.id);
+        else if (p.status === 'expired' || p.status === 'canceled') db.prepare("UPDATE invoices SET status = 'expired' WHERE id = ? AND status = 'new'").run(inv.id);
       } catch (e) { console.error(e); }
       inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(inv.id);
     }
