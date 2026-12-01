@@ -91,9 +91,17 @@ say "Домен: $DOMAIN$([[ $WWW -eq 1 ]] && echo " + www")"
 
 # ── 1. Пакеты ────────────────────────────────────────────────────────────────
 export DEBIAN_FRONTEND=noninteractive
+# На свежем сервере apt часто занят автообновлением — ждём до 15 минут, а не падаем
+apt_get() { apt-get -o DPkg::Lock::Timeout=900 "$@"; }
+if pgrep -x 'apt|apt-get|dpkg|unattended-upgr' >/dev/null 2>&1; then
+  say "apt сейчас занят другим процессом (обычно автообновление системы) — жду, пока освободится…"
+  pgrep -a -x 'apt|apt-get|dpkg|unattended-upgr' | sed "s/^/  ${c_dim}/;s/$/${c_off}/" || true
+fi
+# Если прошлая установка оборвалась посреди dpkg — доделываем
+dpkg --configure -a >/dev/null 2>&1 || true
 say "Обновляю пакеты…"
-apt-get update -qq
-apt-get install -y -qq ca-certificates curl gnupg git rsync debian-keyring debian-archive-keyring apt-transport-https >/dev/null
+apt_get update -qq
+apt_get install -y -qq ca-certificates curl gnupg git rsync debian-keyring debian-archive-keyring apt-transport-https >/dev/null
 
 # ── 2. Node.js 24 ────────────────────────────────────────────────────────────
 node_ok() { command -v node >/dev/null && node -e 'const [a,b]=process.versions.node.split(".").map(Number);process.exit(a>22||(a===22&&b>=5)?0:1)'; }
@@ -102,7 +110,7 @@ if ! node_ok; then
   install -d -m 0755 /etc/apt/keyrings
   curl -fsSL https://deb.nodesource.com/gpgkey/nodesource-repo.gpg.key | gpg --dearmor --yes -o /etc/apt/keyrings/nodesource.gpg
   echo "deb [signed-by=/etc/apt/keyrings/nodesource.gpg] https://deb.nodesource.com/node_24.x nodistro main" > /etc/apt/sources.list.d/nodesource.list
-  apt-get update -qq && apt-get install -y -qq nodejs >/dev/null
+  apt_get update -qq && apt_get install -y -qq nodejs >/dev/null
 fi
 node_ok || die "Не удалось поставить Node.js 22.5+"
 NODE_BIN=$(command -v node)
@@ -113,7 +121,7 @@ if ! command -v caddy >/dev/null; then
   say "Ставлю Caddy…"
   curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/gpg.key | gpg --dearmor --yes -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
   curl -1sLf https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt > /etc/apt/sources.list.d/caddy-stable.list
-  apt-get update -qq && apt-get install -y -qq caddy >/dev/null
+  apt_get update -qq && apt_get install -y -qq caddy >/dev/null
 fi
 say "$(caddy version | head -1 | cut -d' ' -f1 | sed 's/^/Caddy /')"
 
@@ -235,7 +243,7 @@ systemctl reload caddy 2>/dev/null || systemctl restart caddy
 
 # ── 8. Файрвол ───────────────────────────────────────────────────────────────
 if [[ $FIREWALL -eq 1 ]]; then
-  command -v ufw >/dev/null || apt-get install -y -qq ufw >/dev/null
+  command -v ufw >/dev/null || apt_get install -y -qq ufw >/dev/null
   say "Открываю порты 22, 80, 443…"
   ufw allow OpenSSH >/dev/null; ufw allow 80/tcp >/dev/null; ufw allow 443/tcp >/dev/null
   ufw --force enable >/dev/null
