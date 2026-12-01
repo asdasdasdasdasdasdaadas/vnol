@@ -150,6 +150,37 @@ function settleInvoice(invId) {
   });
 }
 
+// Спрашиваем у Anore статус счёта (не чаще раза в 3 секунды на счёт — так требует Anore)
+async function checkInvoice(inv) {
+  if (!ANORE.key || !inv.provider_id || inv.status !== 'new') return;
+  db.prepare('UPDATE invoices SET checked_at = ? WHERE id = ?').run(Date.now(), inv.id);
+  try {
+    const p = await anore('GET', `/payments/${encodeURIComponent(inv.provider_id)}`);
+    if (p.status === 'paid' && Number(p.rubAmount ?? p.amount) >= inv.amount) settleInvoice(inv.id);
+    else if (p.status === 'expired' || p.status === 'canceled') db.prepare("UPDATE invoices SET status = 'expired' WHERE id = ? AND status = 'new'").run(inv.id);
+  } catch (e) { console.error(`check inv_${inv.id}:`, e.message); }
+}
+
+// Фоновая сверка: раз в минуту проверяем неоплаченные счета.
+// Благодаря ей оплата засчитается, даже если вебхук не настроен и человек закрыл вкладку.
+let reconciling = false;
+async function reconcile() {
+  if (!ANORE.key || reconciling) return;
+  reconciling = true;
+  try {
+    const now = Date.now();
+    // счёт в Anore живёт 4 часа; через 6 часов без оплаты считаем его истёкшим
+    db.prepare("UPDATE invoices SET status = 'expired' WHERE status = 'new' AND created_at < ?").run(now - 6 * 36e5);
+    const due = db.prepare(`SELECT * FROM invoices WHERE status = 'new' AND provider_id IS NOT NULL AND checked_at < ?
+      ORDER BY checked_at LIMIT 20`).all(now - 50e3);
+    for (const inv of due) {
+      await checkInvoice(inv);
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+  } finally { reconciling = false; }
+}
+setInterval(() => { reconcile().catch((e) => console.error('reconcile:', e)); }, Number(process.env.RECONCILE_MS) || 60e3).unref();
+
 // Гость помог, потом вошёл или зарегистрировался — привязываем его помощь к аккаунту
 function claimGuest(userId, guestId) {
   if (!guestId) return;
@@ -285,7 +316,7 @@ async function api(req, res, url) {
     try { raw = await readRaw(req); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
   }
 
-  // Вебхук Anore (payment.succeeded / payment.canceled / payment.expired): проверяем подпись, повторы игнорируем
+  // Вебхук Anore (необязателен — есть фоновая сверка, но с ним оплата засчитывается мгновенно)
   if (route === 'POST /api/anore/webhook') {
     if (!verifyAnoreSignature(raw, req.headers['anore-signature'])) return send(res, 401, { error: 'bad signature' });
     const body = parseJSON(raw);
@@ -467,13 +498,8 @@ async function api(req, res, url) {
     const gid = guestIdOf(req);
     const mine = inv && ((user && inv.user_id === user.id) || (gid && inv.guest_id === gid));
     if (!mine) return send(res, 404, { error: 'Нет такого платежа' });
-    if (inv.status === 'new' && ANORE.key && inv.provider_id && Date.now() - inv.checked_at >= 3000) {
-      db.prepare('UPDATE invoices SET checked_at = ? WHERE id = ?').run(Date.now(), inv.id);
-      try {
-        const p = await anore('GET', `/payments/${encodeURIComponent(inv.provider_id)}`);
-        if (p.status === 'paid' && Number(p.rubAmount ?? p.amount) >= inv.amount) settleInvoice(inv.id);
-        else if (p.status === 'expired' || p.status === 'canceled') db.prepare("UPDATE invoices SET status = 'expired' WHERE id = ? AND status = 'new'").run(inv.id);
-      } catch (e) { console.error(e); }
+    if (inv.status === 'new' && Date.now() - inv.checked_at >= 3000) {
+      await checkInvoice(inv);
       inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(inv.id);
     }
     return send(res, 200, { status: inv.status, amount: inv.amount, earnedPost: !!inv.earn_post, guest: !inv.user_id, debt: publicDebt(inv.debt_id) });

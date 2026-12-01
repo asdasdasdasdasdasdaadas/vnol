@@ -78,14 +78,14 @@ DOMAIN=${DOMAIN#http://}; DOMAIN=${DOMAIN#https://}; DOMAIN=${DOMAIN%%/*}
 if [[ $EXISTING_ENV -eq 0 ]]; then
   ask EMAIL "Почта для Let's Encrypt (Enter — пропустить): "
   ask ANORE_KEY "API-ключ Anore an_test_…/an_live_… (Enter — демо-режим): "
-  [[ -n $ANORE_KEY ]] && ask ANORE_SECRET "Секретный ключ кассы Anore (ввод скрыт): " secret
+  [[ -n $ANORE_KEY ]] && ask ANORE_SECRET "Секрет вебхука Anore (Enter — без вебхука; ввод скрыт): " secret
   [[ -n $ANORE_KEY ]] && ask ANORE_SHOP "ID кассы Anore (Enter — если ключ от кассы): "
 fi
 [[ -z $EMAIL || $EMAIL =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "Некорректная почта: $EMAIL"
 [[ -z $ANORE_KEY || $ANORE_KEY =~ ^an_(test|live)_[A-Za-z0-9_-]+$ ]] || die "Ключ Anore должен начинаться с an_test_ или an_live_"
 [[ -z $ANORE_SECRET || $ANORE_SECRET =~ ^[^[:space:]\"\'\\\$\`]+$ ]] || die "Секретный ключ содержит недопустимые символы"
 [[ -z $ANORE_SHOP || $ANORE_SHOP =~ ^[0-9]+$ ]] || die "ID кассы — только цифры"
-[[ -n $ANORE_KEY && -z $ANORE_SECRET ]] && die "С ключом Anore нужен и секретный ключ кассы (--anore-secret)"
+if [[ -n $ANORE_KEY && -z $ANORE_SECRET ]]; then warn "Секрет вебхука не указан — оплаты будут засчитываться фоновой проверкой (до ~1 минуты)"; fi
 
 say "Домен: $DOMAIN$([[ $WWW -eq 1 ]] && echo " + www")"
 
