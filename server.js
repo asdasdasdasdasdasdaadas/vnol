@@ -27,10 +27,16 @@ const ANORE = {
   shopId: process.env.ANORE_SHOP_ID ? Number(process.env.ANORE_SHOP_ID) : undefined,
   base: process.env.ANORE_BASE || 'https://api.anore.cc/v1',
 };
+const TG = {                                    // уведомления в Telegram-канал (необязательно)
+  token: process.env.TG_BOT_TOKEN || '',          // токен бота от @BotFather
+  chat: process.env.TG_CHAT_ID || '',             // @username канала или -100…; пусто — бот найдёт канал сам
+  api: process.env.TG_API || 'https://api.telegram.org',
+};
+const ENTRY_DEBT_ID = Number(process.env.ENTRY_DEBT_ID) || 1; // первая помощь (право выложить свой долг) — этому долгу
 const POST_FEE = 100;          // минимальная помощь чужому долгу, которая даёт право выложить свой, ₽
 const MIN_PAY = 10;            // минимальный платёж, ₽
 const MAX_DEBT = 10_000_000;   // максимальная сумма долга, ₽
-const MAX_OPEN_DEBTS = 3;      // сколько открытых долгов может быть у одного человека
+const MAX_OPEN_DEBTS = 1;      // у одного аккаунта — один открытый долг
 const SESSION_TTL = 30 * 864e5;
 const WITHDRAW_DELAY = 7 * 864e5; // вывод собранного открывается через 7 дней после публикации долга
 const MIN_WITHDRAW = 500;         // минимум вывода на карту в Anore, ₽
@@ -108,12 +114,97 @@ db.exec(`
     updated_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS webhook_deliveries (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
+  CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 `);
 
 function tx(fn) {
   db.exec('BEGIN IMMEDIATE');
   try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; }
 }
+
+// ---------- Уведомления в Telegram ----------
+const kvGet = (k) => db.prepare('SELECT v FROM kv WHERE k = ?').get(k)?.v;
+const kvSet = (k, v) => db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, String(v));
+const tgEsc = (v) => String(v ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+const maskEmail = (e) => { const [a, d] = String(e).split('@'); return `${a.slice(0, 2)}***@${d || ''}`; };
+const rubTg = (n) => Math.round(n).toLocaleString('ru-RU').replace(/[\s,]/g, ' ');
+const tgQueue = [];
+let tgChat = TG.chat || kvGet('tg_chat') || '';
+async function tgCall(method, body) {
+  const r = await fetch(`${TG.api}/bot${TG.token}/${method}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000),
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!data.ok) throw Object.assign(new Error(`Telegram ${r.status}: ${data.description || ''}`), { retryAfter: data.parameters?.retry_after });
+  return data.result;
+}
+// Не ждём Telegram: кладём в очередь, отправляем по одному (у Telegram лимит ~20 сообщений в минуту в канал)
+function notify(text) {
+  if (!TG.token) return;
+  tgQueue.push(text);
+  if (tgQueue.length > 200) tgQueue.shift();
+}
+let tgBusy = false;
+async function tgPump() {
+  if (tgBusy || !TG.token || !tgChat || !tgQueue.length) return;
+  tgBusy = true;
+  try {
+    await tgCall('sendMessage', { chat_id: tgChat, text: tgQueue[0], parse_mode: 'HTML', link_preview_options: { is_disabled: true } });
+    tgQueue.shift();
+  } catch (e) {
+    console.error('tg:', e.message);
+    if (e.retryAfter) await new Promise((r) => setTimeout(r, e.retryAfter * 1000));
+    else if (/\b(400|403)\b/.test(e.message)) tgQueue.shift(); // сообщение не пройдёт никогда — не застреваем
+  } finally { tgBusy = false; }
+}
+// Если канал не указан — ждём, пока бота добавят админом в канал, и запоминаем этот канал (один раз)
+async function tgDiscover() {
+  if (!TG.token || tgChat) return;
+  try {
+    const ups = await tgCall('getUpdates', { timeout: 0, allowed_updates: ['my_chat_member', 'channel_post'] });
+    for (const u of ups) {
+      const m = u.my_chat_member;
+      if (m && m.chat.type === 'channel' && m.new_chat_member?.status === 'administrator') {
+        tgChat = String(m.chat.id); kvSet('tg_chat', tgChat);
+        console.log(`telegram: канал «${m.chat.title}» (${tgChat}) подключён`);
+        tgQueue.unshift(`✅ Бот подключён к каналу. Сюда будут приходить уведомления «${tgEsc(SITE_TITLE)}».`);
+        sendDailyStats(true);
+        break;
+      }
+    }
+    if (ups.length) await tgCall('getUpdates', { offset: ups[ups.length - 1].update_id + 1, timeout: 0 }).catch(() => {});
+  } catch (e) { console.error('tg discover:', e.message); }
+}
+if (TG.token) {
+  setInterval(() => { tgPump(); }, 1500).unref();
+  setInterval(() => { tgDiscover(); }, 30e3).unref();
+  setTimeout(tgDiscover, 2000).unref();
+}
+const SITE_TITLE = 'в ноль.';
+function statsText() {
+  const day = Date.now() - 864e5;
+  const one = (sql, ...a) => db.prepare(sql).get(...a).v;
+  const users = one('SELECT COUNT(*) AS v FROM users'), usersDay = one('SELECT COUNT(*) AS v FROM users WHERE created_at > ?', day);
+  const open = one('SELECT COUNT(*) AS v FROM debts WHERE paid < amount'), closed = one('SELECT COUNT(*) AS v FROM debts WHERE paid >= amount');
+  const debtsDay = one('SELECT COUNT(*) AS v FROM debts WHERE created_at > ?', day);
+  const raised = one('SELECT COALESCE(SUM(amount),0) AS v FROM payments'), raisedDay = one('SELECT COALESCE(SUM(amount),0) AS v FROM payments WHERE created_at > ?', day);
+  const paysDay = one('SELECT COUNT(*) AS v FROM payments WHERE created_at > ?', day);
+  const out = one("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE status = 'paid'");
+  const outWait = one("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE status IN ('pending','approved')");
+  return `📊 <b>Статистика</b>\n\n👤 Пользователей: <b>${users}</b> (+${usersDay} за сутки)\n📝 Долгов открыто: <b>${open}</b>, закрыто: ${closed} (+${debtsDay} новых)\n` +
+    `💸 Собрано всего: <b>${rubTg(raised)} ₽</b>\n   за сутки: ${rubTg(raisedDay)} ₽ (${paysDay} пополн.)\n` +
+    `🏦 Выведено: ${rubTg(out)} ₽${outWait ? ` · в обработке ${rubTg(outWait)} ₽` : ''}\n💰 Остаток на кассе: ${rubTg(raised - out - outWait)} ₽`;
+}
+// Сводка раз в день в 21:00 по Москве
+function sendDailyStats(force) {
+  if (!TG.token) return;
+  const msk = new Date(Date.now() + 3 * 36e5);
+  const today = msk.toISOString().slice(0, 10);
+  if (!force && (msk.getUTCHours() < 21 || kvGet('tg_stats_day') === today)) return;
+  if (!force) kvSet('tg_stats_day', today);
+  notify(statsText());
+}
+if (TG.token) setInterval(() => sendDailyStats(false), 60e3).unref();
 
 // ---------- Ограничение частоты запросов ----------
 const buckets = new Map();
@@ -154,9 +245,9 @@ function verifyAnoreSignature(raw, signature) {
 
 // Зачисляет оплаченный счёт ровно один раз: деньги на долг + право на публикацию
 function settleInvoice(invId) {
-  tx(() => {
+  const done = tx(() => {
     const changed = db.prepare("UPDATE invoices SET status = 'paid', paid_at = ? WHERE id = ? AND status != 'paid'").run(Date.now(), invId).changes;
-    if (!changed) return;
+    if (!changed) return null;
     const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
     db.prepare('INSERT INTO payments (invoice_id, debt_id, user_id, guest_id, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(inv.id, inv.debt_id, inv.user_id, inv.guest_id, inv.amount, Date.now());
@@ -164,7 +255,14 @@ function settleInvoice(invId) {
     if (inv.earn_post && inv.user_id) {
       db.prepare('INSERT OR IGNORE INTO fees (user_id, invoice_id, created_at) VALUES (?, ?, ?)').run(inv.user_id, inv.id, Date.now());
     }
+    return inv;
   });
+  if (!done) return;
+  const d = db.prepare('SELECT d.*, u.name AS author FROM debts d JOIN users u ON u.id = d.user_id WHERE d.id = ?').get(done.debt_id);
+  const who = done.user_id ? tgEsc(db.prepare('SELECT name FROM users WHERE id = ?').get(done.user_id)?.name) : 'гость';
+  const left = Math.max(0, d.amount - d.paid);
+  notify(`💸 <b>Пополнение +${rubTg(done.amount)} ₽</b>\nДолг №${d.id} «${tgEsc(d.title)}» (${tgEsc(d.author)})\nОт: ${who}\n` +
+    (left ? `Осталось: ${rubTg(left)} ₽ из ${rubTg(d.amount)} ₽` : '🎉 Долг закрыт в ноль!') + `\n${PUBLIC_URL}/d/${d.id}`);
 }
 
 // Спрашиваем у Anore статус счёта (не чаще раза в 3 секунды на счёт — так требует Anore)
@@ -327,6 +425,9 @@ const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? 
 // Если помогать некому (все чужие долги закрыты) — публикация бесплатна
 const nobodyToHelp = (userId) => !db.prepare('SELECT 1 FROM debts WHERE paid < amount AND user_id != ? LIMIT 1').get(userId);
 const publicDebt = (id) => db.prepare(`${DEBT_SELECT} WHERE d.id = ?`).get(id);
+// Долг, которому идёт первая помощь (дающая право выложить свой). Если он закрыт или свой — подходит любой.
+const entryDebt = (userId) => db.prepare('SELECT * FROM debts WHERE id = ? AND paid < amount AND user_id != ?').get(ENTRY_DEBT_ID, userId || 0);
+const openDebtOf = (userId) => db.prepare('SELECT id FROM debts WHERE user_id = ? AND paid < amount ORDER BY id LIMIT 1').get(userId);
 
 // ---------- Вывод денег автору долга ----------
 // Выводить можно только реально собранное (зачисленные платежи), минус уже выведенное или выводимое
@@ -346,7 +447,15 @@ function setPayoutStatus(id, raw) {
   const st = PAYOUT_STATUS[String(raw || '').toLowerCase()];
   if (!st) return;
   // из конечных статусов (paid / rejected) не уходим
-  db.prepare("UPDATE withdrawals SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN ('paid','rejected')").run(st, Date.now(), id);
+  const ch = db.prepare("UPDATE withdrawals SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN ('paid','rejected') AND status != ?").run(st, Date.now(), id, st).changes;
+  if (ch && (st === 'paid' || st === 'rejected')) notifyPayout(id);
+}
+function notifyPayout(id) {
+  const w = db.prepare('SELECT w.*, u.name FROM withdrawals w JOIN users u ON u.id = w.user_id WHERE w.id = ?').get(id);
+  if (!w) return;
+  const head = { pending: '🏦 Заявка на вывод', approved: '🏦 Вывод принят', paid: '✅ Вывод выплачен', rejected: '❌ Вывод отклонён', failed: '⚠️ Вывод не создан' }[w.status] || 'Вывод';
+  notify(`<b>${head}: ${rubTg(w.amount)} ₽</b>\n${tgEsc(w.name)} · долг №${w.debt_id} · карта ${tgEsc(w.card_mask)}` +
+    (w.fee ? `\nКомиссия ${rubTg(w.fee)} ₽` : '') + (w.status === 'failed' && w.error ? `\n${tgEsc(w.error.slice(0, 200))}` : ''));
 }
 function luhn(num) {
   let sum = 0;
@@ -417,6 +526,7 @@ async function api(req, res, url) {
     if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) return send(res, 409, { error: 'Такая почта уже есть — войди' });
     const r = db.prepare('INSERT INTO users (name, email, pass, created_at) VALUES (?, ?, ?, ?)').run(name, email, hashPassword(pw), Date.now());
     startSession(req, res, Number(r.lastInsertRowid));
+    notify(`🆕 <b>Регистрация</b>: ${tgEsc(name)} · ${tgEsc(maskEmail(email))}`);
     return send(res, 200, { ok: true });
   }
 
@@ -428,6 +538,7 @@ async function api(req, res, url) {
     const ok = checkPassword(pw, u ? u.pass : DUMMY_HASH); // одинаковое время ответа, есть такая почта или нет
     if (!u || !ok) return send(res, 401, { error: 'Неверная почта или пароль' });
     startSession(req, res, u.id);
+    notify(`🔑 <b>Вход</b>: ${tgEsc(db.prepare('SELECT name FROM users WHERE id = ?').get(u.id).name)} · ${tgEsc(maskEmail(email))}`);
     return send(res, 200, { ok: true });
   }
 
@@ -440,8 +551,10 @@ async function api(req, res, url) {
 
   if (route === 'GET /api/me') {
     const cfg = { fee: POST_FEE, minPay: MIN_PAY };
-    if (!user) return send(res, 200, { user: null, ...cfg });
-    return send(res, 200, { user: { id: user.id, name: user.name, canPost: !!unusedFee(user.id) || nobodyToHelp(user.id) }, ...cfg });
+    if (!user) return send(res, 200, { user: null, ...cfg, entryId: entryDebt(0)?.id || null });
+    const open = openDebtOf(user.id);
+    return send(res, 200, { user: { id: user.id, name: user.name, openDebt: open ? open.id : null,
+      canPost: !open && (!!unusedFee(user.id) || nobodyToHelp(user.id)) }, ...cfg, entryId: entryDebt(user.id)?.id || null });
   }
 
   // Публикация долга
@@ -454,17 +567,17 @@ async function api(req, res, url) {
     if (title.length < 3) return send(res, 400, { error: 'Напиши, что за долг' });
     if (story.length < 10) return send(res, 400, { error: 'Расскажи историю чуть подробнее' });
     if (!(amount >= 100 && amount <= MAX_DEBT)) return send(res, 400, { error: 'Сумма от 100 ₽ до 10 млн ₽' });
-    if (db.prepare('SELECT COUNT(*) AS c FROM debts WHERE user_id = ? AND paid < amount').get(user.id).c >= MAX_OPEN_DEBTS) {
-      return send(res, 400, { error: `Можно держать не больше ${MAX_OPEN_DEBTS} открытых долгов` });
-    }
     const id = tx(() => {
+      if (db.prepare('SELECT COUNT(*) AS c FROM debts WHERE user_id = ? AND paid < amount').get(user.id).c >= MAX_OPEN_DEBTS) return -1;
       const fee = unusedFee(user.id);
       if (!fee && !nobodyToHelp(user.id)) return null;
       const r = db.prepare('INSERT INTO debts (user_id, title, story, amount, created_at) VALUES (?, ?, ?, ?, ?)').run(user.id, title, story, amount, Date.now());
       if (fee) db.prepare('UPDATE fees SET used_by_debt = ? WHERE id = ? AND used_by_debt IS NULL').run(r.lastInsertRowid, fee.id);
       return Number(r.lastInsertRowid);
     });
-    if (!id) return send(res, 402, { error: `Сначала помоги чужому долгу от ${POST_FEE} ₽` });
+    if (id === -1) return send(res, 400, { error: 'У тебя уже есть открытый долг. Новый можно выложить, когда этот закроется (или удали его, пока нет пополнений)' });
+    if (!id) return send(res, 402, { error: `Сначала помоги долгу №${entryDebt(user.id)?.id || ''} от ${POST_FEE} ₽`.replace('№ ', '') });
+    notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${tgEsc(user.name)}\n${PUBLIC_URL}/d/${id}`);
     return send(res, 200, { id });
   }
 
@@ -473,7 +586,8 @@ async function api(req, res, url) {
     const after = toInt(url.searchParams.get('after')) || 0;
     const uid = user ? user.id : 0;
     const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id > ? ORDER BY d.id LIMIT 1`).get(uid, after)
-      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? ORDER BY d.id LIMIT 1`).get(uid);
+      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? ORDER BY d.id LIMIT 1`).get(uid)
+      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY d.id LIMIT 1`).get(); // чужих нет — покажем хотя бы свой
     return send(res, 200, { debt: d || null });
   }
 
@@ -481,7 +595,8 @@ async function api(req, res, url) {
     const exclude = toInt(url.searchParams.get('exclude')) || 0;
     const uid = user ? user.id : 0;
     const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id != ? ORDER BY RANDOM() LIMIT 1`).get(uid, exclude)
-      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? ORDER BY RANDOM() LIMIT 1`).get(uid);
+      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? ORDER BY RANDOM() LIMIT 1`).get(uid)
+      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY RANDOM() LIMIT 1`).get();
     return send(res, 200, { debt: d || null });
   }
 
@@ -528,7 +643,9 @@ async function api(req, res, url) {
     if (!(asked >= MIN_PAY)) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
     const amount = Math.min(asked, left);
     // Помощь от POST_FEE ₽ (или закрытие долга целиком) даёт право выложить свой долг один раз
-    const earnPost = amount >= POST_FEE || amount === left ? 1 : 0;
+    // …но только если это долг №ENTRY_DEBT_ID (пока он открыт)
+    const entry = entryDebt(user ? user.id : 0);
+    const earnPost = (amount >= POST_FEE || amount === left) && (!entry || entry.id === d.id) ? 1 : 0;
     const invId = Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(user ? user.id : null, guestId, d.id, amount, earnPost, Date.now()).lastInsertRowid);
 
@@ -557,6 +674,27 @@ async function api(req, res, url) {
       db.prepare("UPDATE invoices SET status = 'failed' WHERE id = ?").run(invId);
       return send(res, 502, { error: 'Платёжка сейчас недоступна, попробуй позже' });
     }
+  }
+
+  // Удалить свой долг — только пока по нему нет ни одного пополнения. Право на публикацию возвращается.
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/delete$/))) {
+    if (!user) return needAuth();
+    if (limited(`del:${user.id}`, 10, 36e5)) return tooMany(res);
+    const r = tx(() => {
+      const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+      if (!d || d.user_id !== user.id) return { s: 404, error: 'Нет такого долга' };
+      if (d.paid > 0 || db.prepare('SELECT 1 FROM payments WHERE debt_id = ? LIMIT 1').get(d.id)) return { s: 400, error: 'По долгу уже есть пополнения — удалить нельзя' };
+      if (db.prepare("SELECT 1 FROM invoices WHERE debt_id = ? AND status = 'new' AND created_at > ? LIMIT 1").get(d.id, Date.now() - 6 * 36e5)) {
+        return { s: 409, error: 'Кто-то прямо сейчас оплачивает этот долг — попробуй позже' };
+      }
+      db.prepare('UPDATE fees SET used_by_debt = NULL WHERE used_by_debt = ?').run(d.id);
+      db.prepare('DELETE FROM invoices WHERE debt_id = ?').run(d.id);
+      db.prepare('DELETE FROM debts WHERE id = ?').run(d.id);
+      return { s: 200, d };
+    });
+    if (r.s !== 200) return send(res, r.s, { error: r.error });
+    notify(`🗑 <b>Долг №${r.d.id} удалён</b> автором\n«${tgEsc(r.d.title)}» · ${tgEsc(user.name)}`);
+    return send(res, 200, { ok: true });
   }
 
   // Вывод: состояние — только автору долга
@@ -593,6 +731,7 @@ async function api(req, res, url) {
 
     if (!ANORE.key) { // демо-режим: «выплата» проходит сразу
       db.prepare("UPDATE withdrawals SET status = 'paid', fee = 0, net = amount, updated_at = ? WHERE id = ?").run(Date.now(), wid.id);
+      notifyPayout(wid.id);
       return send(res, 200, { ok: true, amount: wid.amount, ...payoutInfo(d) });
     }
     try {
@@ -602,6 +741,7 @@ async function api(req, res, url) {
       });
       db.prepare('UPDATE withdrawals SET provider_id = ?, fee = ?, net = ?, updated_at = ? WHERE id = ?')
         .run(String(p.id || ''), toInt(p.fee) || null, toInt(p.netRub) || null, Date.now(), wid.id);
+      notifyPayout(wid.id);
       setPayoutStatus(wid.id, p.status);
       return send(res, 200, { ok: true, amount: wid.amount, ...payoutInfo(d) });
     } catch (e) {
@@ -610,6 +750,7 @@ async function api(req, res, url) {
         : /\b503\b/.test(e.message) ? 'Выплаты временно недоступны, попробуй позже'
         : /\b400\b/.test(e.message) ? 'Платёжка не приняла заявку — проверь номер карты' : 'Не получилось создать выплату, попробуй позже';
       db.prepare("UPDATE withdrawals SET status = 'failed', error = ?, updated_at = ? WHERE id = ?").run(e.message.slice(0, 300), Date.now(), wid.id);
+      notifyPayout(wid.id);
       return send(res, 502, { error: msg });
     }
   }

@@ -182,3 +182,5 @@ dialog#auth[open], dialog#wd[open] { animation: rise .35s cubic-bezier(.2,.8,.2,
 .seo-list { list-style: none; margin: 32px auto 0; max-width: 560px; display: grid; gap: 8px; }
 .seo-list a { color: var(--soft); text-decoration: none; }
 .seo-list a:hover { color: var(--green-deep); }
+.linkbtn { display: block; margin: 10px auto 0; background: none; border: 0; padding: 6px 10px; font: inherit; font-size: 14px; color: #8a8b85; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.linkbtn:hover { color: #c2412d; }

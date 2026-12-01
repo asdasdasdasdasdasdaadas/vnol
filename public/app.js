@@ -33,11 +33,11 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
-let me = null, fee = 100, minPay = 10, current = null, helpMode = false;
+let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null;
 
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay;
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null;
   const nav = $('#nav');
   nav.innerHTML = me
     ? `<a href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить долг</a>`
@@ -132,7 +132,7 @@ function renderDebt(d) {
   history.replaceState(null, '', '/d/' + d.id);
   document.title = `${d.title} — ${left ? `осталось ${rub(left)} ₽` : 'закрыт'} · в ноль.`;
   view.innerHTML = `<div class="debt">
-    ${helpMode ? `<div class="meta helpnote"><span class="ava">1</span><b>Помоги любому долгу от ${fee} ₽</b><span>— и выложишь свой</span></div>`
+    ${helpMode && !own && (!entryId || d.id === entryId) ? `<div class="meta helpnote"><span class="ava">1</span><b>Помоги ${entryId ? 'этому долгу' : 'любому долгу'} от ${fee} ₽</b><span>— и выложишь свой</span></div>`
       : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><b>${esc(d.author)}</b><span>долг №${d.id}</span></div>`}
     <div class="amount display">${closed ? '<span class="zero">0</span>' : rub(left)}<span class="cur"> ₽</span></div>
     <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rub(d.amount)} ₽`}</div>
@@ -140,7 +140,7 @@ function renderDebt(d) {
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
-    ${own ? '<div id="payoutBox"></div>' : closed ? '' : `
+    ${own ? `<div id="payoutBox"></div>${d.paid === 0 ? '<button class="linkbtn" id="delBtn">Удалить долг</button>' : ''}` : closed ? '' : `
     <div class="pay">
       ${[100, 500, 1000].filter((v) => v <= left).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
       <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
@@ -157,6 +157,7 @@ function renderDebt(d) {
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
 
   if (own) loadPayout(d);
+  if ($('#delBtn')) $('#delBtn').onclick = () => deleteDebt(d);
   view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
   $('#nextBtn').onclick = nextDebt;
   $('#rndBtn').onclick = randomDebt;
@@ -169,6 +170,16 @@ function renderDebt(d) {
   sum.oninput = () => { sum.value = sum.value.replace(/\D/g, '').slice(0, 9); view.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x.dataset.v === sum.value)); };
   sum.onkeydown = (e) => { if (e.key === 'Enter') pay(); };
   $('#payBtn').onclick = pay;
+}
+
+// Удалить свой долг можно, пока по нему нет пополнений
+async function deleteDebt(d) {
+  if (!confirm(`Удалить долг «${d.title}»? Право выложить долг вернётся.`)) return;
+  try {
+    await api(`/debts/${d.id}/delete`, {});
+    await loadMe(); loadStats(); toast('Долг удалён');
+    current = null; history.replaceState(null, '', '/'); route();
+  } catch (e) { toast(e.message); }
 }
 
 // Помочь можно и без входа
@@ -291,7 +302,12 @@ async function newView() {
       cancel: () => { if (location.hash === '#/new') history.replaceState(null, '', current ? '/d/' + current.id : '/'); },
     });
   }
-  if (!me.canPost) { helpMode = true; current = null; return randomDebt(); }
+  if (me.openDebt) { toast('У тебя уже есть открытый долг — новый можно выложить, когда он закроется'); location.hash = '#/d/' + me.openDebt; return; }
+  if (!me.canPost) {
+    helpMode = true; current = null;
+    if (entryId) { try { return renderDebt((await api('/debts/' + entryId)).debt); } catch {} }
+    return randomDebt();
+  }
   history.replaceState(null, '', '/#/new');
   document.title = 'Выложить долг · в ноль.';
   view.innerHTML = `<div class="narrow">
@@ -382,7 +398,7 @@ async function route() {
   if (h === '#/me') return meView();
   if ((m = h.match(/^#\/paid\/(\d{1,12})$/))) return paidView(m[1]);
   if ((m = h.match(/^#\/d\/(\d{1,12})$/))) {
-    if (current && current.id === Number(m[1]) && view.querySelector('.amount')) return;
+    if (current && current.id === Number(m[1]) && view.querySelector('.amount')) return history.replaceState(null, '', '/d/' + current.id);
     try { return renderDebt((await api('/debts/' + m[1])).debt); } catch { return nextDebt(); }
   }
   current = null; return randomDebt();
