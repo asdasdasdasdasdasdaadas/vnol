@@ -114,6 +114,7 @@ $('#authForm').onsubmit = async (e) => {
 function currentRoute() {
   const h = location.hash;
   if (h && h !== '#' && h !== '#/') return h;
+  if (/^\/stats\/?$/.test(location.pathname)) return '#/stats';
   const m = location.pathname.match(/^\/d\/(\d{1,12})\/?$/);
   return m ? '#/d/' + m[1] : '#/';
 }
@@ -503,6 +504,68 @@ $('#shareSave').onclick = () => {
 $('#shareClose').onclick = () => shareDlg.close();
 shareDlg.addEventListener('click', (e) => { if (e.target === shareDlg) shareDlg.close(); });
 
+/* ---------- Статистика ---------- */
+const MONTHS = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+function ago(ms) {
+  const m = Math.floor(ms / 6e4);
+  if (m < 1) return 'только что';
+  if (m < 60) return `${m} мин назад`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} ${plural(h, 'час', 'часа', 'часов')} назад`;
+  const d = Math.floor(h / 24);
+  return `${d} ${plural(d, 'день', 'дня', 'дней')} назад`;
+}
+// Плавный счётчик для больших чисел
+function countUp(el, to, suffix = '') {
+  const t0 = performance.now(), dur = 1100;
+  const step = (t) => {
+    const k = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - k, 3);
+    el.textContent = rub(to * e) + suffix;
+    if (k < 1 && el.isConnected) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+async function statsView() {
+  history.replaceState(null, '', '/stats');
+  document.title = 'Статистика · в ноль.';
+  let s;
+  try { s = await api('/stats?full=1'); } catch { view.innerHTML = '<p class="lead center">Не получилось загрузить статистику</p>'; return; }
+  const maxSum = Math.max(1, ...s.byDay.map((d) => d.sum));
+  const weekSum = s.byDay.slice(-7).reduce((a, d) => a + d.sum, 0);
+  view.innerHTML = `<div class="statpage">
+    <div class="section-h">Статистика «в ноль.»</div>
+    <h1 class="big-sum display">Вместе собрали<br><em><span id="raisedNum">0</span>&nbsp;₽</em></h1>
+    <p class="lead">за <b id="donNum">0</b> ${plural(s.donations, 'пожертвование', 'пожертвования', 'пожертвований')} — каждое приближает чей-то долг к нулю</p>
+    <div class="stats four">
+      <div class="stat"><b>${rub(s.helpers)}</b><span>${plural(s.helpers, 'человек помог', 'человека помогли', 'человек помогли')}</span></div>
+      <div class="stat"><b>${rub(s.debtsClosed)}<small> из ${rub(s.debts)}</small></b><span>долгов закрыто в ноль</span></div>
+      <div class="stat"><b>${rub(s.avg)} ₽</b><span>средняя помощь</span></div>
+      <div class="stat"><b>${rub(s.biggest)} ₽</b><span>самая большая помощь</span></div>
+    </div>
+    <div class="twocol">
+      <div class="chartcard">
+        <div class="chart-h"><span class="section-h">Последние 14 дней</span><span class="chart-sum">${rub(weekSum)} ₽ <small>за неделю</small></span></div>
+        <div class="bars">${s.byDay.map((d) => {
+          const [, mo, dd] = d.date.split('-');
+          return `<div class="bcol" title="${Number(dd)} ${MONTHS[Number(mo) - 1]}: ${d.n} ${plural(d.n, 'пожертвование', 'пожертвования', 'пожертвований')}, ${rub(d.sum)} ₽">
+            <i data-h="${d.sum ? Math.max(4, d.sum / maxSum * 100) : 0}"></i><span>${Number(dd)}</span></div>`;
+        }).join('')}</div>
+        <div class="chart-foot">сегодня: <b>${rub(s.byDay[13].sum)} ₽</b> · ${s.byDay[13].n} ${plural(s.byDay[13].n, 'пожертвование', 'пожертвования', 'пожертвований')}</div>
+      </div>
+      <div class="chartcard">
+        <div class="section-h">Последние пожертвования</div>
+        <div class="feed">${s.recent.length ? s.recent.map((r) => `
+          <a class="feed-row" href="#/d/${Number(r.debt_id)}"><b>+${rub(r.amount)} ₽</b><span>${esc(r.title)}</span><time>${ago(s.now - r.created_at)}</time></a>`).join('')
+          : '<p class="lead">Пока пусто — <a href="#/">стань первым</a></p>'}</div>
+      </div>
+    </div>
+    <div class="center"><a class="btn" href="#/">Помочь долгу</a></div>
+  </div>`;
+  countUp($('#raisedNum'), s.raised);
+  countUp($('#donNum'), s.donations);
+  requestAnimationFrame(() => requestAnimationFrame(() => view.querySelectorAll('.bars i').forEach((i) => { i.style.height = i.dataset.h + '%'; })));
+}
+
 /* ---------- Роутер ---------- */
 async function route() {
   const h = currentRoute();
@@ -519,6 +582,7 @@ async function route() {
   }
   if (h === '#/new') return newView();
   if (h === '#/me') return meView();
+  if (h === '#/stats') return statsView();
   if ((m = h.match(/^#\/paid\/(\d{1,12})$/))) return paidView(m[1]);
   if ((m = h.match(/^#\/d\/(\d{1,12})$/))) {
     if (current && current.id === Number(m[1]) && view.querySelector('.amount')) return history.replaceState(null, '', '/d/' + current.id);

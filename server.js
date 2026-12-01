@@ -649,7 +649,8 @@ async function api(req, res, url) {
   if (route === 'GET /api/stats') {
     const s = db.prepare(`SELECT COALESCE(SUM(MIN(paid, amount)),0) AS paid,
       COALESCE(SUM(CASE WHEN paid >= amount THEN 1 ELSE 0 END),0) AS closed FROM debts`).get();
-    return send(res, 200, s);
+    if (url.searchParams.get('full') !== '1') return send(res, 200, s);
+    return send(res, 200, { ...s, ...fullStats() });
   }
 
   if (route === 'GET /api/my') {
@@ -852,6 +853,27 @@ function seoHead({ title, description, pathName = '/', noindex = false, type = '
   return tags.join('\n');
 }
 
+// Публичная статистика: сколько раз помогли и сколько денег (без имён и почт)
+function fullStats() {
+  const one = (sql, ...a) => db.prepare(sql).get(...a);
+  const now = Date.now(), day = 864e5;
+  const tot = one('SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS sum, COALESCE(MAX(amount),0) AS max FROM payments');
+  const helpers = one("SELECT COUNT(DISTINCT COALESCE('u' || user_id, 'g' || guest_id)) AS n FROM payments").n;
+  const debts = one('SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN paid >= amount THEN 1 ELSE 0 END),0) AS closed FROM debts');
+  const today = one('SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS sum FROM payments WHERE created_at > ?', now - day);
+  // по дням за 14 дней (по Москве)
+  const msk = 3 * 36e5, start = Math.floor((now + msk) / day) * day - msk - 13 * day;
+  const rows = db.prepare('SELECT CAST((created_at + ?) / ? AS INTEGER) AS d, COUNT(*) AS n, SUM(amount) AS sum FROM payments WHERE created_at >= ? GROUP BY d').all(msk, day, start);
+  const byDay = Array.from({ length: 14 }, (_, i) => {
+    const d = Math.floor((start + msk) / day) + i, r = rows.find((x) => x.d === d);
+    return { date: new Date(d * day).toISOString().slice(0, 10), n: r ? r.n : 0, sum: r ? r.sum : 0 };
+  });
+  const recent = db.prepare(`SELECT p.amount, p.created_at, d.id AS debt_id, d.title FROM payments p JOIN debts d ON d.id = p.debt_id
+    ORDER BY p.id DESC LIMIT 6`).all();
+  return { donations: tot.n, raised: tot.sum, biggest: tot.max, avg: tot.n ? Math.round(tot.sum / tot.n) : 0, helpers,
+    debts: debts.n, debtsClosed: debts.closed, today, byDay, recent, now };
+}
+
 function renderPage(req, res, url) {
   let status = 200, head, body = '';
   const p = url.pathname.replace(/\/+$/, '') || '/';
@@ -879,6 +901,12 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
 <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rubFmt(d.amount)} ₽`}</div>
 <h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p></article>`;
     }
+  } else if (p === '/stats') {
+    const st = fullStats();
+    head = seoHead({ title: `Статистика — ${rubFmt(st.raised)} ₽ собрано · в ноль.`, pathName: '/stats',
+      description: `Вместе собрали ${rubFmt(st.raised)} ₽ за ${st.donations} пожертвований. ${st.debtsClosed} долгов закрыто в ноль.` });
+    body = `<section class="seo-pre"><h1 class="page-h display">Вместе собрали ${rubFmt(st.raised)} ₽</h1>
+<p class="lead">${st.donations} пожертвований · ${st.helpers} человек помогли · ${st.debtsClosed} долгов закрыто в ноль</p></section>`;
   } else if (p.startsWith('/paid/')) {
     head = seoHead({ title: 'Проверяем оплату — в ноль.', description: SITE_DESC, pathName: '/', noindex: true });
   } else {
@@ -899,6 +927,7 @@ function sitemap(res) {
   const day = (t) => new Date(t).toISOString().slice(0, 10);
   const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts ORDER BY id DESC LIMIT 45000').all();
   const urls = [`<url><loc>${PUBLIC_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
+    `<url><loc>${PUBLIC_URL}/stats</loc><changefreq>daily</changefreq><priority>0.6</priority></url>`,
     ...debts.map((d) => `<url><loc>${PUBLIC_URL}/d/${d.id}</loc><lastmod>${day(d.created_at)}</lastmod><changefreq>${d.open ? 'daily' : 'monthly'}</changefreq><priority>${d.open ? '0.8' : '0.3'}</priority></url>`)];
   res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=900' });
   res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
