@@ -131,7 +131,9 @@ body.on-debt footer { display: none; }
 @media (max-height: 700px) { .story { -webkit-line-clamp: 2; } .amount { margin-top: 10px; } .bar { margin-top: 12px; } .title { margin-top: 18px; } .pay { margin-top: 16px; } .flip { margin-top: 14px; } main { padding: 6px 0; } .title { font-size: clamp(22px, 3.2vw, 36px); } }
 @media (max-width: 600px) {
   .hint { display: none; }
-  nav a:first-child:not(.cta) { display: none; }
+  nav .nav-me { display: none; }
+  nav .nav-stats span { display: none; }
+  nav .nav-stats { padding: 8px 10px; }
   nav a, nav button { padding: 8px 12px; }
   .pay { border-radius: 28px; padding: 8px; gap: 6px; }
   .chip, .input-sum, .btn { height: 46px; }
@@ -231,3 +233,6 @@ dialog#share[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .stats.four .stat b { white-space: nowrap; font-size: clamp(22px, 2.8vw, 36px); }
 .chart-sum { white-space: nowrap; }
 @media (max-width: 560px) { .chart-h { flex-direction: column; gap: 6px; } }
+nav .nav-stats { display: inline-flex; align-items: center; gap: 7px; }
+nav .nav-stats svg { fill: currentColor; opacity: .85; }
+nav .nav-stats.on { color: var(--green-deep); background: var(--green-soft); }

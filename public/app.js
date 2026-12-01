@@ -39,9 +39,10 @@ async function loadMe() {
   const r = await api('/me');
   me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || [];
   const nav = $('#nav');
+  const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   nav.innerHTML = me
-    ? `<a href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить долг</a>`
-    : `<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить долг</a>`;
+    ? `${statsLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить долг</a>`
+    : `${statsLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить долг</a>`;
   if (me) $('#out').onclick = async () => { await api('/logout', {}); await loadMe(); history.replaceState(null, '', '/'); current = null; route(); };
   else $('#loginBtn').onclick = () => openAuth({ mode: 'login' });
 }
@@ -571,6 +572,7 @@ async function route() {
   const h = currentRoute();
   clearInterval(cdTimer);
   helpMode = false;
+  $('.nav-stats')?.classList.toggle('on', h === '#/stats');
   document.body.classList.toggle('on-debt', /^#\/(d\/\d+)?$/.test(h) || h === '#/new');
   window.scrollTo(0, 0);
   let m;
