@@ -52,10 +52,11 @@ async function loadMe() {
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   const listLink = `<a class="nav-stats nav-list" href="#/list" aria-label="Все долги"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="8.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="13.5" width="10" height="3" rx="1.2"/></svg><span>Все долги</span></a>`;
+  const impLink = `<a class="nav-stats nav-imp${location.hash === '#/important' ? ' on' : ''}" href="#/important" aria-label="Важная помощь"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 17s-6.5-3.8-6.5-8.6A3.7 3.7 0 0 1 10 6.3a3.7 3.7 0 0 1 6.5 2.1C16.5 13.2 10 17 10 17z"/></svg><span>Важная помощь</span></a>`;
   const tgLink = `<a class="nav-tg" href="https://t.me/vnolapp" target="_blank" rel="noopener" aria-label="Наш Telegram-канал" title="Наш Telegram-канал"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#2AABEE"/><path d="M5.4 11.7l11.6-4.5c.54-.2 1 .13.83.94l-2 9.3c-.15.66-.54.82-1.1.51l-3-2.2-1.45 1.4c-.16.16-.3.3-.6.3l.21-3.05 5.55-5c.24-.21-.05-.33-.37-.12l-6.86 4.32-2.95-.92c-.64-.2-.65-.64.14-.95z" fill="#fff"/></svg><span>Наш канал</span></a>`;
   nav.innerHTML = me
-    ? `${listLink}${statsLink}${tgLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`
-    : `${listLink}${statsLink}${tgLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`;
+    ? `${impLink}${listLink}${statsLink}${tgLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`
+    : `${impLink}${listLink}${statsLink}${tgLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`;
   if (me) $('#out').onclick = async () => { await disablePush(); await api('/logout', {}); await loadMe(); history.replaceState(null, '', '/'); current = null; route(); };
   else $('#loginBtn').onclick = () => openAuth({ mode: 'login' });
 }
@@ -1318,6 +1319,7 @@ async function route() {
   if (h === '#/me') return meView();
   if (h === '#/stats') return statsView();
   if (h === '#/list') return listView();
+  if (h === '#/important') return importantView();
   if (h === '#/admin') return adminView();
   if (h === '#/legal') { // текст оферты / политики отдаёт сервер — оставляем как есть
     if (!view.querySelector('.legal')) { history.replaceState(null, '', '/'); return randomDebt(); }
@@ -1496,6 +1498,60 @@ function publishChoice() {
     try { location.href = (await api('/publish/pay', {})).url; }
     catch (e) { $('.pc-err').textContent = e.message; b.disabled = false; b.querySelector('span').textContent = `Оплатить ${rub(publishPrice)} ₽`; }
   };
+}
+
+/* ---------- Важная помощь: сообщество выбирает, какой проверенный долг закрывать вместе ---------- */
+async function importantView() {
+  document.title = 'Важная помощь · в ноль.';
+  document.body.classList.remove('on-debt');
+  let r;
+  try { r = await api('/important'); } catch { view.innerHTML = '<p class="lead center">Не получилось загрузить</p>'; return; }
+  const left = (d) => Math.max(0, d.amount - d.paid);
+  const f = r.featured;
+  const pct = f ? Math.min(100, f.paid / f.amount * 100) : 0;
+  const voteBtn = (d, big) => me && me.id === d.user_id ? '' : `<button class="imp-vote${r.mine === d.id ? ' on' : ''}${big ? ' big' : ''}" data-id="${d.id}" type="button" aria-pressed="${r.mine === d.id}">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17s-6.5-3.8-6.5-8.6A3.7 3.7 0 0 1 10 6.3a3.7 3.7 0 0 1 6.5 2.1C16.5 13.2 10 17 10 17z"/></svg>
+      <span>${r.mine === d.id ? 'Мой выбор' : 'Выбрать'}</span><b>${d.votes}</b></button>`;
+  view.innerHTML = `<div class="imp">
+    <div class="imp-hero">
+      <span class="imp-kicker"><i></i>Важная помощь</span>
+      <h1 class="display">Закрываем <em>вместе</em> одну историю</h1>
+      <p class="lead">Из проверенных долгов сообщество выбирает самую трудную ситуацию — и все вместе закрываем её в ноль. Потом — следующую.</p>
+    </div>
+    ${f ? `<a class="imp-feat" href="#/d/${f.id}">
+      <div class="imp-feat-top"><span class="imp-badge">${f.votes ? `Выбор сообщества · ${f.votes} ${plural(f.votes, 'голос', 'голоса', 'голосов')}` : 'Осталось меньше всего'}</span><span class="verified-ic" title="Проверено администрацией">${VERIFIED_ICON}</span></div>
+      <h2>${esc(f.title)}</h2>
+      <p class="imp-story">${esc(f.story)}</p>
+      <div class="imp-left"><span>осталось</span><b>${rub(left(f))} ₽</b><small>из ${rub(f.amount)} ₽</small></div>
+      <div class="bar imp-bar"><i data-w="${pct.toFixed(1)}"></i></div>
+      <div class="imp-meta"><span>${esc(f.author)}</span><span>${f.helpers ? `${f.helpers} ${plural(f.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : 'будь первым'}</span></div>
+      <span class="btn imp-help">Помочь закрыть →</span>
+    </a>` : `<div class="imp-empty"><b>Пока нет проверенных открытых долгов</b><p>Как только авторы пройдут проверку, они появятся здесь.</p></div>`}
+    <div class="imp-how">
+      <div><i>1</i><b>Только проверенные</b><span>Модератор проверил документы и карту автора</span></div>
+      <div><i>2</i><b>Выбирает сообщество</b><span>У каждого один голос — за самую трудную ситуацию</span></div>
+      <div><i>3</i><b>Закрываем вместе</b><span>Долг с большинством голосов — наверху, пока не будет в ноль</span></div>
+    </div>
+    ${r.candidates.length > 1 || (f && !me) ? `<div class="imp-list-h"><h2>Кандидаты</h2><span>${r.voters} ${plural(r.voters, 'человек выбрал', 'человека выбрали', 'человек выбрали')}</span></div>
+    ${me ? '' : '<p class="imp-login">Чтобы голосовать, <button class="linkbtn inline" id="impLogin" type="button">войди</button> — один голос на аккаунт.</p>'}
+    <div class="imp-list">${r.candidates.map((d, i) => `<div class="imp-row${i === 0 ? ' first' : ''}">
+        <span class="imp-n">${i + 1}</span>
+        <a class="imp-row-main" href="#/d/${d.id}"><b>${esc(d.title)}</b><span>${esc(d.story.slice(0, 120))}${d.story.length > 120 ? '…' : ''}</span>
+          <i class="imp-mini"><u data-w="${Math.min(100, d.paid / d.amount * 100).toFixed(1)}"></u></i></a>
+        <span class="imp-row-left">${rub(left(d))} ₽<small>осталось</small></span>
+        ${voteBtn(d)}
+      </div>`).join('')}</div>` : ''}
+    ${r.closed.length ? `<div class="imp-done"><span class="section-h">Уже закрыли вместе</span>${r.closed.map((d) => `<a href="#/d/${d.id}">✓ ${esc(d.title)} · ${rub(d.amount)} ₽</a>`).join('')}</div>` : ''}
+  </div>`;
+  requestAnimationFrame(() => requestAnimationFrame(() => view.querySelectorAll('.imp-bar i, .imp-mini u').forEach((x) => { x.style.width = x.dataset.w + '%'; })));
+  if ($('#impLogin')) $('#impLogin').onclick = () => openAuth({ mode: 'login', then: () => importantView() });
+  view.querySelectorAll('.imp-vote').forEach((b) => b.onclick = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!me) return openAuth({ mode: 'login', reason: 'Чтобы голосовать, нужен аккаунт — один голос на человека.', then: () => importantView() });
+    b.disabled = true;
+    try { const x = await api(`/debts/${b.dataset.id}/vote`, {}); toast(x.mine ? 'Голос отдан — спасибо!' : 'Голос снят'); importantView(); }
+    catch (err) { toast(err.message); b.disabled = false; }
+  });
 }
 // Возврат со страницы оплаты банка
 {

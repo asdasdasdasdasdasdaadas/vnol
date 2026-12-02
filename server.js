@@ -465,6 +465,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS vdocs (       -- данные для про�
 const MAX_VDOC = 3 * 1024 * 1024, MAX_VDOCS = 6, VDOC_MIME = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
 const VDOC_KEEP_DAYS = 7; // не оплатил проверку за неделю — данные удаляем
 setInterval(() => { db.prepare("DELETE FROM vdocs WHERE created_at < ? AND debt_id NOT IN (SELECT id FROM debts WHERE verify_state = 'pending')").run(Date.now() - VDOC_KEEP_DAYS * 864e5); }, 36e5).unref();
+// «Важная помощь»: сообщество голосует, какой из проверенных долгов закрывать вместе. Один голос на человека.
+db.exec(`CREATE TABLE IF NOT EXISTS votes (
+  user_id INTEGER PRIMARY KEY,   -- один активный голос на аккаунт: новый выбор переносит голос
+  debt_id INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+)`);
+const IMPORTANT_OK = 'd.verified_at IS NOT NULL AND d.paid < d.amount AND d.hidden = 0 AND d.card IS NOT NULL';
 const vdocIds = (debtId) => db.prepare('SELECT id, mime FROM vdocs WHERE debt_id = ? ORDER BY id').all(debtId);
 db.exec(`CREATE TABLE IF NOT EXISTS promos (      -- платежи за проверку
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1068,6 +1075,32 @@ async function api(req, res, url) {
     return send(res, 200, { url: r.PaymentURL });
   }
 
+  // «Важная помощь»: кандидаты — проверенные открытые долги; первый — тот, за кого больше всего голосов
+  // (при равенстве — кому осталось собрать меньше всего)
+  if (route === 'GET /api/important') {
+    const rows = db.prepare(`SELECT d.id, d.title, substr(d.story, 1, 400) AS story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.verified_at, u.name AS author,
+        (SELECT COUNT(*) FROM votes v WHERE v.debt_id = d.id) AS votes,
+        (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers
+      FROM debts d JOIN users u ON u.id = d.user_id WHERE ${IMPORTANT_OK}
+      ORDER BY votes DESC, (d.amount - MIN(d.paid, d.amount)) ASC, d.id LIMIT 30`).all();
+    const voters = db.prepare(`SELECT COUNT(*) AS n FROM votes v JOIN debts d ON d.id = v.debt_id WHERE ${IMPORTANT_OK}`).get().n;
+    const mine = user ? db.prepare('SELECT debt_id FROM votes WHERE user_id = ?').get(user.id)?.debt_id || null : null;
+    const closed = db.prepare(`SELECT d.id, d.title, d.amount FROM debts d WHERE d.verified_at IS NOT NULL AND d.paid >= d.amount AND d.hidden = 0
+      AND EXISTS (SELECT 1 FROM votes v WHERE v.debt_id = d.id) ORDER BY d.id DESC LIMIT 5`).all();
+    return send(res, 200, { featured: rows[0] || null, candidates: rows, voters, mine, closed, now: Date.now() });
+  }
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/vote$/))) {
+    if (!user) return needAuth();
+    if (limited(`vote:${user.id}`, 30, 36e5)) return tooMany(res);
+    const d = db.prepare(`SELECT d.* FROM debts d WHERE d.id = ? AND ${IMPORTANT_OK}`).get(Number(m[1]));
+    if (!d) return send(res, 400, { error: 'Голосовать можно только за открытый проверенный долг' });
+    if (d.user_id === user.id) return send(res, 400, { error: 'За свой долг голосовать нельзя' });
+    const cur = db.prepare('SELECT debt_id FROM votes WHERE user_id = ?').get(user.id);
+    if (cur && cur.debt_id === d.id) db.prepare('DELETE FROM votes WHERE user_id = ?').run(user.id); // повторное нажатие — снять голос
+    else db.prepare('INSERT INTO votes (user_id, debt_id, created_at) VALUES (?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET debt_id = excluded.debt_id, created_at = excluded.created_at').run(user.id, d.id, Date.now());
+    return send(res, 200, { mine: cur && cur.debt_id === d.id ? null : d.id });
+  }
+
   // Все долги списком: сортировка по сумме, собранному, свежести; открытые или закрытые
   if (route === 'GET /api/debts') {
     const q = url.searchParams;
@@ -1389,7 +1422,8 @@ async function api(req, res, url) {
       db.prepare('UPDATE users SET name = ?, email = ?, pass = ?, deleted_at = ? WHERE id = ?')
         .run('Удалённый пользователь', `deleted-${user.id}@deleted.invalid`, hashPassword(crypto.randomUUID()), Date.now(), user.id);
       for (const t of ['sessions', 'push_subs', 'guest_links']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
-      db.prepare('DELETE FROM vdocs WHERE debt_id IN (SELECT id FROM debts WHERE user_id = ?)').run(user.id); // данные для проверки — личные
+      db.prepare('DELETE FROM vdocs WHERE debt_id IN (SELECT id FROM debts WHERE user_id = ?)').run(user.id);
+      db.prepare('DELETE FROM votes WHERE user_id = ?').run(user.id); // данные для проверки — личные
       return { ok: true, n: debts.length };
     });
     if (r.error) return send(res, 400, { error: r.error });
