@@ -48,6 +48,8 @@ const REPORTS_TO_HIDE = Number(process.env.REPORTS_TO_HIDE) || 5; // столь�
 const ADMIN_EMAILS = new Set((process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean));
 const SESSION_TTL = 30 * 864e5;
 const WITHDRAW_DELAY = 7 * 864e5; // вывод собранного открывается через 7 дней после публикации долга
+// Долг №ENTRY_DEBT_ID — без ожидания: вывод открыт сразу
+const unlockAtOf = (d) => (d.id === ENTRY_DEBT_ID ? d.created_at : d.created_at + WITHDRAW_DELAY);
 const MIN_WITHDRAW = 500;         // минимум вывода на карту в Anore, ₽
 const MAX_WITHDRAW = 500_000;     // максимум одной выплаты на карту в Anore, ₽
 const PUBLIC_DIR = path.join(__dirname, 'public');
@@ -565,7 +567,7 @@ function payoutInfo(debt) {
   const withdrawals = db.prepare('SELECT id, amount, card_mask, status, fee, net, created_at FROM withdrawals WHERE debt_id = ? ORDER BY id DESC LIMIT 10').all(debt.id);
   return {
     collected, available: Math.max(0, collected - reserved),
-    unlockAt: debt.created_at + WITHDRAW_DELAY, now: Date.now(),
+    unlockAt: unlockAtOf(debt), now: Date.now(),
     min: MIN_WITHDRAW, enabled: PAYOUTS_ON, inProgress: withdrawals.some((w) => w.status === 'pending' || w.status === 'approved'),
     withdrawals,
   };
@@ -590,7 +592,7 @@ function notifyPayout(id) {
 // Через 7 дней после публикации — «вывод открыт» (проверяем раз в 10 минут)
 function notifyUnlocks() {
   if (!PAYOUTS_ON) return; // выплаты ещё не включены — сообщим, когда включат
-  const due = db.prepare('SELECT * FROM debts WHERE unlock_notified = 0 AND created_at <= ? LIMIT 50').all(Date.now() - WITHDRAW_DELAY);
+  const due = db.prepare('SELECT * FROM debts WHERE unlock_notified = 0 AND (created_at <= ? OR id = ?) LIMIT 50').all(Date.now() - WITHDRAW_DELAY, ENTRY_DEBT_ID);
   for (const d of due) {
     db.prepare('UPDATE debts SET unlock_notified = 1 WHERE id = ?').run(d.id);
     const p = payoutInfo(d);
@@ -912,7 +914,7 @@ async function api(req, res, url) {
     if (!checkPassword(pw, u.pass)) return send(res, 403, { error: 'Неверный пароль' });
     if (d.hidden) return send(res, 403, { error: 'Долг скрыт до проверки — вывод пока недоступен. Напиши в поддержку' });
     if (body.ownCard !== true) return send(res, 400, { error: 'Подтверди, что карта оформлена на тебя' });
-    if (Date.now() < d.created_at + WITHDRAW_DELAY) return send(res, 400, { error: 'Вывод ещё не открыт', unlockAt: d.created_at + WITHDRAW_DELAY });
+    if (Date.now() < unlockAtOf(d)) return send(res, 400, { error: 'Вывод ещё не открыт', unlockAt: unlockAtOf(d) });
     const card = String(body.card ?? '').replace(/[\s-]/g, '');
     if (!/^\d{16,19}$/.test(card) || !luhn(card)) return send(res, 400, { error: 'Проверь номер карты' });
 
