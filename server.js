@@ -44,7 +44,6 @@ const MAX_DEBT = 10_000_000;   // максимальная сумма долга
 const MAX_OPEN_DEBTS = 1;      // у одного аккаунта — один открытый долг
 const REPORTS_TO_HIDE = Number(process.env.REPORTS_TO_HIDE) || 5; // столько разных жалоб — и долг скрыт до проверки
 const ADMIN_EMAILS = new Set((process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean));
-const ENTRY_DEBT_IS_OPERATOR = process.env.ENTRY_DEBT_IS_OPERATOR !== '0'; // долг №1 — долг Администрации (раскрываем в оферте)
 const SESSION_TTL = 30 * 864e5;
 const WITHDRAW_DELAY = 7 * 864e5; // вывод собранного открывается через 7 дней после публикации долга
 const MIN_WITHDRAW = 500;         // минимум вывода на карту в Anore, ₽
@@ -1067,9 +1066,7 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
 <h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p></article>`;
     }
   } else if (LEGAL_PAGES.has(p)) {
-    const e = ENTRY_DEBT_IS_OPERATOR && db.prepare('SELECT d.id, d.title, u.name AS author FROM debts d JOIN users u ON u.id = d.user_id WHERE d.id = ?').get(ENTRY_DEBT_ID);
-    const doc = legalPage(p.slice(1), { site: new URL(PUBLIC_URL).host, url: PUBLIC_URL,
-      entry: ENTRY_DEBT_IS_OPERATOR ? (e || { id: ENTRY_DEBT_ID }) : null });
+    const doc = legalPage(p.slice(1), { site: new URL(PUBLIC_URL).host, url: PUBLIC_URL });
     head = seoHead({ title: doc.title, description: doc.description, pathName: p });
     body = `<article class="legal">${doc.html}</article>`;
   } else if (p === '/stats') {
