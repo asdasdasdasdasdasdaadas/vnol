@@ -13,7 +13,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { legalPage, operator, CONSENT_VERSION } = require('./legal');
 const { createPush } = require('./push');
-const { moderateReceipt } = require('./receipt');
+const { moderateReceipt, imageKind } = require('./receipt');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
@@ -239,6 +239,7 @@ try { db.exec('ALTER TABLE receipts ADD COLUMN reason TEXT'); } catch {}
 try { db.exec('ALTER TABLE receipts ADD COLUMN pdf BLOB'); } catch {}
 try { db.exec('ALTER TABLE receipts ADD COLUMN asked INTEGER'); } catch {}
 try { db.exec('ALTER TABLE receipts ADD COLUMN reviewed_at INTEGER'); } catch {}
+try { db.exec('ALTER TABLE receipts ADD COLUMN mime TEXT'); } catch {} // application/pdf или картинка (скриншот чека)
 db.exec('CREATE INDEX IF NOT EXISTS receipts_status ON receipts(status)'); 
 const rubPush = (n) => Math.round(n).toLocaleString('ru-RU').replace(/[\s,]/g, ' ');
 function statsText() {
@@ -754,14 +755,16 @@ async function api(req, res, url) {
     const w = cleanWish(body.wish);
     if (w.error) return send(res, 400, { error: w.error });
     const pdf = typeof body.pdf === 'string' ? Buffer.from(body.pdf.replace(/^data:[^,]*,/, ''), 'base64') : null;
-    if (!pdf || pdf.length < 100) return send(res, 400, { error: 'Прикрепи PDF-чек перевода' });
+    if (!pdf || pdf.length < 100) return send(res, 400, { error: 'Прикрепи чек перевода — PDF или скриншот' });
     if (pdf.length > MAX_RECEIPT) return send(res, 400, { error: 'Файл больше 3 МБ — это точно чек?' });
     const sha = crypto.createHash('sha256').update(pdf).digest('hex');
     if (db.prepare('SELECT 1 FROM receipts WHERE sha = ?').get(sha)) return send(res, 409, { error: 'Этот чек уже засчитан' });
-    if (!pdf.subarray(0, 1024).includes("%PDF")) return send(res, 400, { error: "Это не PDF — прикрепи чек перевода в формате PDF" });
+    const img = imageKind(pdf);
+    const mime = img || (pdf.subarray(0, 1024).includes('%PDF') ? 'application/pdf' : null);
+    if (!mime) return send(res, 400, { error: 'Не похоже на чек: нужен PDF из приложения банка или скриншот (JPG, PNG, HEIC)' });
     // Автомодерация: явное противоречие — отказ; не разобрали — засчитываем, но в очередь админу
     const last4 = d.card.slice(-4);
-    let r; try { r = moderateReceipt(pdf, { last4, notBefore: d.created_at, maxDays: RECEIPT_MAX_DAYS }); } catch (e) { r = { verdict: 'flag', reason: 'Ошибка разбора: ' + e.message }; }
+    let r; try { r = moderateReceipt(pdf, { last4, notBefore: d.created_at, maxDays: RECEIPT_MAX_DAYS, kind: img ? 'image' : 'pdf' }); } catch (e) { r = { verdict: 'flag', reason: 'Ошибка разбора: ' + e.message }; }
     if (r.verdict === 'reject') {
       notify(`🧾 <b>Чек отклонён</b> · долг №${d.id}\n${tgEsc(r.reason)}`);
       return send(res, 400, { error: r.reason });
@@ -774,15 +777,20 @@ async function api(req, res, url) {
     if (!sum) return send(res, 400, { error: 'Укажи, сколько ты перевёл' });
     if (sum < MIN_PAY) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
     if (sum > 10_000_000) return send(res, 400, { error: 'Проверь сумму' });
-    const flagged = r.verdict === 'flag';
     const opKey = r.opId ? `${last4}|${r.opId}` : null;
-    const fingerprint = r.fingerprint || `sha:${sha}`;
+    let fingerprint = r.fingerprint || `sha:${sha}`;
+    // Тот же номер операции — точно повтор (отказ). Совпали только карта и время — похоже на повтор, но может быть и другой человек: в очередь
+    if (r.fingerprint && db.prepare('SELECT 1 FROM receipts WHERE fingerprint = ?').get(r.fingerprint)) {
+      fingerprint = `${r.fingerprint}#${sha.slice(0, 12)}`;
+      r.verdict = 'flag'; r.reason = (r.reason ? r.reason + '; ' : 'Проверить: ') + 'похожий перевод (та же карта и время) уже засчитан';
+    }
+    const flagged = r.verdict === 'flag';
     const amount = Math.min(sum, left);
     const invId = tx(() => {
       if (db.prepare('SELECT 1 FROM receipts WHERE sha = ? OR fingerprint = ? OR (op_key IS NOT NULL AND op_key = ?)').get(sha, fingerprint, opKey)) return null;
       const id = newInvoice(user, guestId, d, amount, w.wish);
-      db.prepare('INSERT INTO receipts (debt_id, invoice_id, sha, op_key, fingerprint, amount, paid_at, created_at, status, reason, pdf, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(d.id, id, sha, opKey, fingerprint, sum, r.at ?? null, Date.now(), flagged ? 'flag' : 'ok', r.reason || null, flagged ? pdf : null, asked > 0 ? asked : null);
+      db.prepare('INSERT INTO receipts (debt_id, invoice_id, sha, op_key, fingerprint, amount, paid_at, created_at, status, reason, pdf, asked, mime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(d.id, id, sha, opKey, fingerprint, sum, r.at ?? null, Date.now(), flagged ? 'flag' : 'ok', r.reason || null, flagged ? pdf : null, asked > 0 ? asked : null, mime);
       return id;
     });
     if (!invId) return send(res, 409, { error: 'Этот перевод уже засчитан' });
@@ -886,9 +894,10 @@ async function api(req, res, url) {
   }
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/admin\/receipts\/(\d{1,12})\/pdf$/))) {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
-    const rc = db.prepare('SELECT pdf FROM receipts WHERE id = ?').get(Number(m[1]));
+    const rc = db.prepare('SELECT pdf, mime FROM receipts WHERE id = ?').get(Number(m[1]));
     if (!rc || !rc.pdf) return send(res, 404, { error: 'Файл не сохранён' });
-    res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="receipt-${m[1]}.pdf"`, 'Cache-Control': 'no-store', 'Content-Security-Policy': "sandbox; default-src 'none'" });
+    const mt = rc.mime || 'application/pdf';
+    res.writeHead(200, { 'Content-Type': mt, 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename="receipt-${m[1]}.${{ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic' }[mt] || 'pdf'}"`, 'Cache-Control': 'no-store', 'Content-Security-Policy': "sandbox; default-src 'none'" });
     return res.end(Buffer.from(rc.pdf));
   }
   if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/admin\/receipts\/(\d{1,12})\/(ok|revert)$/))) {

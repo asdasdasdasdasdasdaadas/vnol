@@ -360,7 +360,7 @@ function openXfer(d, amount) {
   xferDebt = d; xferPdf = null;
   $('#xferTitle').textContent = amount ? `Переведи ${rub(amount)} ₽ автору` : 'Переведи автору любую сумму';
   $('#xferCard').textContent = fmtCard(d.card);
-  $('#xferFileName').textContent = 'Выбрать PDF-чек';
+  $('#xferFileName').textContent = 'Выбрать чек (PDF или скриншот)';
   $('#xferDrop').classList.remove('has');
   $('#xferFile').value = '';
   $('#xferErr').textContent = '';
@@ -378,22 +378,35 @@ $('#xferCopy').onclick = async () => {
   try { await navigator.clipboard.writeText(num); toast('Номер карты скопирован'); }
   catch { toast(fmtCard(num)); }
 };
-function takeXferFile(file) {
+// Чек: PDF из банка или скриншот. Большие картинки ужимаем в браузере (до ~2000 px, JPEG), чтобы влезли в 3 МБ
+const isPdf = (f) => /\.pdf$/i.test(f.name) || f.type === 'application/pdf';
+const isImg = (f) => /^image\//.test(f.type) || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
+const readUrl = (blob) => new Promise((ok, no) => { const rd = new FileReader(); rd.onload = () => ok(String(rd.result)); rd.onerror = no; rd.readAsDataURL(blob); });
+async function shrinkImage(file) {
+  if (file.size <= 1.5 * 1024 * 1024 && /^image\/(jpeg|png|webp)$/.test(file.type)) return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+    const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+    cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    const out = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', 0.85));
+    return out && out.size < file.size ? out : file;
+  } catch { return file; } // например, HEIC в браузере без поддержки — отправим как есть
+}
+async function takeXferFile(file) {
   $('#xferErr').textContent = '';
   if (!file) return;
-  if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') { $('#xferErr').textContent = 'Нужен именно PDF-чек'; return; }
-  if (file.size > 3 * 1024 * 1024) { $('#xferErr').textContent = 'Файл больше 3 МБ — это точно чек?'; return; }
-  const rd = new FileReader();
-  rd.onload = () => {
-    xferPdf = String(rd.result).replace(/^data:[^,]*,/, '');
-    $('#xferFileName').textContent = '📄 ' + file.name;
+  if (!isPdf(file) && !isImg(file)) { $('#xferErr').textContent = 'Нужен чек: PDF из приложения банка или скриншот'; return; }
+  let blob = file;
+  if (isImg(file)) { $('#xferFileName').textContent = 'Готовим картинку…'; blob = await shrinkImage(file); }
+  if (blob.size > 3 * 1024 * 1024) { $('#xferErr').textContent = 'Файл больше 3 МБ — пришли PDF-чек или скриншот поменьше'; $('#xferFileName').textContent = 'Выбрать чек'; return; }
+  try {
+    xferPdf = (await readUrl(blob)).replace(/^data:[^,]*,/, '');
+    $('#xferFileName').textContent = (isPdf(file) ? '📄 ' : '🖼 ') + file.name;
     $('#xferDrop').classList.add('has');
     $('#xferSubmit').disabled = false;
-  };
-  rd.onerror = () => { $('#xferErr').textContent = 'Не получилось открыть файл'; };
-  rd.readAsDataURL(file);
+  } catch { $('#xferErr').textContent = 'Не получилось открыть файл'; }
 }
-$('#xferSum').oninput = (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 9); };
 $('#xferFile').onchange = (e) => takeXferFile(e.target.files[0]);
 const drop = $('#xferDrop');
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
@@ -647,7 +660,7 @@ async function adminView() {
           <div class="adm-who">${c.email ? `от <button class="linkbtn inline adm-mail" data-e="${esc(c.email)}">${esc(c.email)}</button>` : 'от гостя'} · ${day(c.created_at)}${c.asked && c.asked !== c.amount ? ` · указал ${rub(c.asked)} ₽` : ''}</div>
           <div class="adm-meta"><span>${c.reason ? esc(c.reason) : 'карта, сумма и дата сошлись'}</span><span>${RC_ST[c.status]}</span></div>
           ${c.status === 'reverted' ? '' : `<div class="adm-rcact">
-            ${c.hasPdf ? `<a class="btn ghost" href="/api/admin/receipts/${c.id}/pdf" target="_blank" rel="noopener">Открыть PDF</a>` : ''}
+            ${c.hasPdf ? `<a class="btn ghost" href="/api/admin/receipts/${c.id}/pdf" target="_blank" rel="noopener">Открыть чек</a>` : ''}
             ${c.status === 'flag' ? '<button class="btn ghost" data-a="ok">Всё ок</button>' : ''}
             <button class="btn adm-danger" data-a="revert">Отменить зачисление</button>
           </div>`}
