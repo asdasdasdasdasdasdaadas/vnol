@@ -603,6 +603,8 @@ async function adminView() {
     </form>
     <div class="err" id="admErr"></div>
     <div id="admUser"></div>
+    <div class="section-h adm-sec">Первая помощь</div>
+    <div class="adm-entry" id="admEntry"></div>
     <div class="section-h adm-sec">Чеки</div>
     <div class="adm-chips" id="admRcTabs">
       <button class="chip on" data-v="flag">На проверке</button><button class="chip" data-v="ok">Принятые</button><button class="chip" data-v="reverted">Отменённые</button>
@@ -733,6 +735,21 @@ async function adminView() {
   });
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
   let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
+  // Первая помощь: временно отправлять всех на один долг
+  const fmtLeft = (ms) => { const m = Math.max(1, Math.round(ms / 6e4)); return m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60} мин` : `${m} мин`; };
+  const paintEntry = (r) => {
+    const b = r.boost;
+    $('#admEntry').innerHTML = (b
+      ? `<p class="adm-state"><b>Сейчас: 100% первой помощи → <a href="#/d/${b.id}">долг №${b.id}</a></b>${b.title ? ` · «${esc(b.title)}» · собрано ${rub(b.paid)} из ${rub(b.amount)} ₽` : ''}<br>до ${new Date(b.until).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })} (осталось ${fmtLeft(b.until - r.now)}), потом — обычный режим</p>`
+      : `<p class="adm-state">Обычный режим: ${Math.round((1 - r.randomShare) * 100)}% — долг №${r.defaultId}, ${Math.round(r.randomShare * 100)}% — случайный открытый</p>`) +
+      `<form class="adm-find" id="admEntryForm"><input class="field" name="id" inputmode="numeric" placeholder="№ долга" value="${b ? b.id : ''}" required><input class="field adm-hours" name="hours" inputmode="decimal" placeholder="часов" value="2" required><button class="btn">${b ? 'Перезапустить' : 'Включить 100%'}</button>${b ? '<button class="btn ghost" type="button" id="admEntryOff">Выключить</button>' : ''}</form>`;
+    $('#admEntryForm').onsubmit = async (e) => {
+      e.preventDefault();
+      try { paintEntry(await api('/admin/entry', { id: Number(e.target.id.value), hours: Number(String(e.target.hours.value).replace(',', '.')) })); toast('Включено'); } catch (err) { toast(err.message); }
+    };
+    if ($('#admEntryOff')) $('#admEntryOff').onclick = async () => { try { paintEntry(await api('/admin/entry', { hours: 0 })); toast('Выключено — обычный режим'); } catch (err) { toast(err.message); } };
+  };
+  api('/admin/entry').then(paintEntry).catch(() => {});
   loadDebts(); loadRc();
   setTimeout(() => $('#admFind').email.focus(), 30);
 }
