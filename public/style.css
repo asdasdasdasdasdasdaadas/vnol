@@ -335,3 +335,18 @@ body.on-debt main { padding-bottom: 34px; }
   .pay { margin-top: clamp(10px, 2vh, 28px); } .flip { margin-top: clamp(10px, 2vh, 28px); } }
 @media (hover: none) { .hint { display: none; } }
 @media (max-width: 600px), (max-height: 800px) { .wish-in { height: 40px; font-size: 14px; } }
+/* «Поделиться» в плашке автора на чужом долге */
+.meta .share-other { display: inline-flex; align-items: center; gap: 5px; }
+.meta .share-other:hover { color: var(--green-deep); }
+@media (max-width: 480px) { .meta .share-other span { display: none; } }
+/* «Сейчас на сайте» с пульсирующей зелёной точкой */
+.stat-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
+.stat-top .section-h { margin-bottom: 0; }
+.online { display: inline-flex; align-items: center; gap: 8px; padding: 6px 14px 6px 12px; border-radius: 999px; background: var(--card); box-shadow: var(--shadow); font-size: 14px; color: var(--muted); }
+.online b { color: var(--ink); font-weight: 600; font-variant-numeric: tabular-nums; display: inline-block; }
+.online b.bump { animation: bump .5s cubic-bezier(.2,.8,.2,1); }
+.online i { position: relative; width: 9px; height: 9px; border-radius: 50%; background: var(--green); flex: none; }
+.online i::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--green); animation: pulse 1.8s ease-out infinite; }
+@keyframes pulse { from { transform: scale(1); opacity: .7; } to { transform: scale(3.2); opacity: 0; } }
+@keyframes bump { 0% { transform: translateY(-6px); opacity: 0; } 100% { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .online i::after, .online b.bump { animation: none; } }

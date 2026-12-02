@@ -609,6 +609,18 @@ function luhn(num) {
   return sum % 10 === 0;
 }
 
+// ---------- Сейчас онлайн ----------
+// Каждая открытая вкладка раз в 30 секунд присылает случайную метку. Храним только в памяти:
+// метка → время последнего сигнала. Ни IP, ни аккаунтов — просто счётчик.
+const ONLINE_TTL = 75e3;
+const online = new Map();
+function onlineCount() {
+  const cut = Date.now() - ONLINE_TTL;
+  for (const [k, t] of online) if (t < cut) online.delete(k);
+  return online.size;
+}
+setInterval(onlineCount, 60e3).unref();
+
 // ---------- API ----------
 async function api(req, res, url) {
   const ip = clientIp(req);
@@ -768,6 +780,13 @@ async function api(req, res, url) {
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY RANDOM() LIMIT 1`).get();
     return send(res, 200, { debt: d || null });
   }
+
+  if (route === 'POST /api/ping') {
+    const id = String(body.id || '');
+    if (/^[a-f0-9]{16,32}$/.test(id) && (online.has(id) || online.size < 100_000)) online.set(id, Date.now());
+    return send(res, 200, { online: onlineCount() });
+  }
+  if (route === 'GET /api/online') return send(res, 200, { online: onlineCount() });
 
   if (route === 'GET /api/stats') {
     const s = db.prepare(`SELECT COALESCE(SUM(MIN(paid, amount)),0) AS paid,
