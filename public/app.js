@@ -511,7 +511,7 @@ async function newView() {
       <div class="checks">
         <label class="check"><input type="checkbox" name="consentPublic"><span>Даю <a href="/consent-public" target="_blank">согласие на публикацию</a> имени и сведений о долге</span></label>
         <label class="check"><input type="checkbox" name="truth"><span>Мне есть 18, история правдива, долг мой</span></label>
-        ${'<label class="check"><input type="checkbox" name="cardPublic"><span>Согласен, чтобы номер карты был виден на странице долга</span></label>'}
+        ${'<label class="check"><input type="checkbox" name="cardPublic"><span>Согласен, чтобы номер карты был виден на странице долга. Понимаю, что сайт только размещает мою историю и реквизиты и <a href="/offer" target="_blank">не принимает на себя риски</a> по моему счёту</span></label>'}
       </div>
       <div class="err" id="err"></div>
       <button class="btn">Выложить</button>

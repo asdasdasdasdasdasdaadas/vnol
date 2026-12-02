@@ -24,7 +24,7 @@
 </header>
 <main><div class="wrap" id="view"><!--PRERENDER--></div></main>
 <noscript><p class="wrap center">Для помощи долгам включи JavaScript.</p></noscript>
-<footer><div class="wrap"><span class="f-tag">в ноль. — долги, которые закрывают вместе</span><!--OPERATOR--><span class="f-links"><a href="/offer">Оферта</a><a href="/privacy">Политика конфиденциальности</a><a id="stats" href="#/stats" title="Статистика"></a></span></div></footer>
+<footer><div class="wrap"><span class="f-tag">в ноль. — долги, которые закрывают вместе</span><!--OPERATOR--><span class="f-risk">Сайт только размещает истории и реквизиты карт, указанные авторами, не несёт ответственности за переводы и не принимает на себя риски по счетам.</span><span class="f-links"><a href="/offer">Оферта</a><a href="/privacy">Политика конфиденциальности</a><a id="stats" href="#/stats" title="Статистика"></a></span></div></footer>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <dialog id="auth" aria-labelledby="authTitle">
@@ -62,6 +62,7 @@
         <label class="xfer-file" id="xferDrop"><input type="file" id="xferFile" accept="application/pdf,.pdf"><span id="xferFileName">Выбрать PDF-чек</span></label>
         <span class="auth-hint">В приложении банка: операция → «Чек» или «Справка» → «Поделиться» → PDF.</span></div></li>
     </ol>
+    <p class="xfer-risk">«в ноль.» только размещает истории и реквизиты карт, которые указали сами авторы. Мы не несём ответственности за переводы и не принимаем на себя риски по счетам отправителя и получателя. <a href="/offer" target="_blank">Подробнее</a></p>
     <div class="err" id="xferErr"></div>
     <button class="btn" id="xferSubmit" disabled>Отправить чек</button>
   </div>
