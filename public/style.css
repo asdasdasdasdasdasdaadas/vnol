@@ -543,10 +543,24 @@ body.on-debt main { padding-bottom: 34px; }
 .xfer-memo-h { display: block; font-size: 12.5px; line-height: 1.45; color: var(--muted); margin-top: 6px; }
 .adm-entry .adm-hours { max-width: 110px; }
 
-/* продвижение */
-.promo-tag { display: inline-block; vertical-align: middle; margin: 0 8px 2px 0; padding: 2px 9px; border-radius: 999px; font: 500 12px/1.5 Inter, sans-serif; letter-spacing: 0; color: #13773f; background: #daf2e3; }
-.promo { margin-top: 14px; text-align: center; }
-.promo-body { margin-top: 10px; }
-.promo-note { font-size: 13px; color: var(--muted); margin: 0 auto 10px; max-width: 440px; line-height: 1.4; }
-.promo-opts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
-.promo-err { color: #c0392b; font-size: 13px; min-height: 1em; margin-top: 8px; }
+/* проверка администрацией */
+.verified { display: inline-flex; align-items: center; gap: 6px; margin: 18px auto 0; padding: 5px 12px 5px 9px; border: 0; border-radius: 999px; font: 500 13px/1.3 Inter, sans-serif; color: #13773f; background: #daf2e3; cursor: pointer; }
+.verified svg, .verified-ic svg, .vbox-h svg { color: #1fa35b; flex: 0 0 auto; }
+.verified-ic { display: inline-flex; vertical-align: -2px; margin-right: 6px; }
+.vbox { margin: 18px 0 6px; padding: 18px 20px; border-radius: 22px; background: #fff; box-shadow: 0 1px 2px rgba(20,21,18,.04), 0 12px 36px -18px rgba(20,21,18,.18); text-align: left; }
+.vbox.done, .vbox.wait { background: #eef8f2; box-shadow: none; }
+.vbox-h { display: flex; align-items: center; gap: 8px; font-size: 16px; }
+.vbox-h svg { width: 20px; height: 20px; }
+.vbox p { font-size: 14px; color: var(--muted); line-height: 1.45; margin-top: 8px; }
+.vbox-list { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 14px; line-height: 1.4; }
+.vbox-list li { padding-left: 22px; position: relative; color: var(--muted); }
+.vbox-list li::before { content: "✓"; position: absolute; left: 4px; color: #1fa35b; font-weight: 600; }
+.vbox-list b { color: var(--ink, #141512); font-weight: 600; }
+.vbox .btn { margin-top: 14px; width: 100%; }
+.vbox-err { color: #c0392b !important; min-height: 0; }
+.vbox-rej { color: #b5481c !important; }
+.vbox-tip { font-size: 13px !important; }
+.adm-vrow { padding: 12px 0; border-bottom: 1px solid rgba(20,21,18,.08); font-size: 14px; }
+.adm-vact { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.adm-vact .field { flex: 1 1 200px; }
+.adm-count { color: #1fa35b; }

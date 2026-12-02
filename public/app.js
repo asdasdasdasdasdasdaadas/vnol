@@ -42,12 +42,13 @@ function toast(msg) {
 }
 
 const fmtCard = (c) => String(c || '').replace(/(\d{4})(?=\d)/g, '$1 ');
-let promo = null;
+let verifyPrice = null;
+const VERIFIED_ICON = '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 1.8l2.1 1.6 2.6-.2.8 2.5 2.2 1.4-.9 2.5.9 2.5-2.2 1.4-.8 2.5-2.6-.2L10 18.2l-2.1-1.6-2.6.2-.8-2.5-2.2-1.4.9-2.5-.9-2.5 2.2-1.4.8-2.5 2.6.2z" fill="currentColor"/><path d="M6.6 10.2l2.3 2.3 4.5-4.7" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; promo = r.promo || null;
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null;
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   const listLink = `<a class="nav-stats nav-list" href="#/list" aria-label="Все долги"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="8.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="13.5" width="10" height="3" rx="1.2"/></svg><span>Все долги</span></a>`;
@@ -163,9 +164,9 @@ function renderDebt(d, path) {
     <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rub(d.amount)} ₽`}</div>
     <div class="bar"><i></i></div>
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
+    ${d.verified_at ? `<button type="button" class="verified" id="verBadge">${VERIFIED_ICON}Проверено администрацией</button>` : ''}
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
-    ${d.top_until > Date.now() ? '<span class="promo-tag">продвигается</span>' : ''}
     ${proofsHtml(d, own)}
     <div class="wishes" id="wishes" hidden></div>
     ${own || ownGuest || closed || !d.card ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
@@ -200,7 +201,7 @@ function renderDebt(d, path) {
   if ($('#shareOther')) $('#shareOther').onclick = () => openShare({ kind: 'other', debt: d });
   if ($('#modBtn')) $('#modBtn').onclick = () => moderate(d);
   wireProofs(d, own);
-  promoBox(d, own);
+  if ($('#verBadge')) $('#verBadge').onclick = () => toast('Модератор проверил историю, подтверждения и что карта принадлежит автору');
   if ($('#ownLogin')) $('#ownLogin').onclick = () => openAuth({ mode: 'login', then: () => renderDebt(d) });
   view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
   $('#nextBtn').onclick = nextDebt;
@@ -354,9 +355,11 @@ async function loadPayout(d) {
         <button class="btn${d.card ? ' ghost' : ''}" id="cardBtn">${d.card ? 'Сменить карту' : 'Указать карту'}</button></div>
       </div>
       <p class="payout-note">${d.card ? `Собрано ${rub(d.paid)} ₽ — засчитаны переводы с проверенными чеками.` : 'Люди будут переводить помощь напрямую тебе и прикладывать чек — сайт проверит его сам.'}</p>
+      ${verifyHtml(d)}
       ${OWN_ACTIONS(d)}
       ${d.paid > 0 || d.helpers ? '<button class="linkbtn hist-open" id="histBtn" type="button">История помощи и чеки</button><div class="hist" id="hist" hidden></div>' : ''}`;
     $('#cardBtn').onclick = () => openCard(d);
+    wireVerify(d);
     if ($('#histBtn')) $('#histBtn').onclick = () => toggleHistory(d);
     wireOwnActions(d, box);
   }
@@ -606,6 +609,8 @@ async function adminView() {
     </form>
     <div class="err" id="admErr"></div>
     <div id="admUser"></div>
+    <div class="section-h adm-sec">Проверка долгов <span class="adm-count" id="admVerN"></span></div>
+    <div class="adm-verify" id="admVerify"></div>
     <div class="section-h adm-sec">Первая помощь</div>
     <div class="adm-entry" id="admEntry"></div>
     <div class="section-h adm-sec">Чеки</div>
@@ -738,6 +743,25 @@ async function adminView() {
   });
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
   let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
+  // Оплаченные проверки: одобрить (галочка) или отклонить (с причиной и автовозвратом)
+  const loadVerify = async () => {
+    const r = await api('/admin/verify').catch(() => null);
+    if (!r) return;
+    $('#admVerN').textContent = r.rows.length ? r.rows.length : '';
+    $('#admVerify').innerHTML = r.rows.length ? r.rows.map((d) => `<div class="adm-vrow" data-id="${d.id}">
+        <a href="#/d/${d.id}"><b>№${d.id}</b> «${esc(d.title)}»</a> · ${esc(d.author)} · ${rub(d.amount)} ₽ · подтверждений: ${d.proofs}${d.hidden ? ' · <b>скрыт</b>' : ''}
+        <div class="adm-vact"><button class="btn" data-a="ok">Проверено ✓</button><input class="field" placeholder="причина отказа — увидит автор" maxlength="300"><button class="btn ghost" data-a="no">Отклонить и вернуть деньги</button></div>
+      </div>`).join('') : '<p class="adm-state">Очередь пуста</p>';
+    $('#admVerify').querySelectorAll('button[data-a]').forEach((b) => b.onclick = async () => {
+      const row = b.closest('.adm-vrow');
+      try {
+        const r2 = await api(`/admin/verify/${row.dataset.id}`, { ok: b.dataset.a === 'ok', note: row.querySelector('input').value });
+        toast(b.dataset.a === 'ok' ? 'Галочка выдана' : r2.refunded ? `Отклонено, возврат ${r2.refunded} ₽` : 'Отклонено — верни деньги вручную в кабинете Т-Банка');
+        loadVerify();
+      } catch (err) { toast(err.message); }
+    });
+  };
+  loadVerify();
   // Первая помощь: временно отправлять всех на один долг
   const fmtLeft = (ms) => { const m = Math.max(1, Math.round(ms / 6e4)); return m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60} мин` : `${m} мин`; };
   const paintEntry = (r) => {
@@ -1195,7 +1219,7 @@ async function listView() {
     const html = r.debts.map((d) => {
       const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
       return `<a class="lrow" href="#/d/${d.id}">
-        <div class="lrow-top"><b class="lrow-t">${d.top_until > r.now ? '<span class="promo-tag">продвигается</span>' : ''}${esc(d.title)}</b><span class="lrow-left">${left ? `${rub(left)} ₽` : '<em>в ноль</em>'}</span></div>
+        <div class="lrow-top"><b class="lrow-t">${d.verified_at ? `<span class="verified-ic" title="Проверено администрацией">${VERIFIED_ICON}</span>` : ''}${esc(d.title)}</b><span class="lrow-left">${left ? `${rub(left)} ₽` : '<em>в ноль</em>'}</span></div>
         <p class="lrow-s">${esc(d.story)}</p>
         <div class="bar lrow-bar"><i data-w="${pct.toFixed(1)}"></i></div>
         <div class="lrow-meta"><span>собрано ${rub(d.paid)} из ${rub(d.amount)} ₽</span>${d.helpers ? `<span>${d.helpers} ${plural(d.helpers, 'помог', 'помогли', 'помогли')}</span>` : ''}${d.proofs ? `<span class="lrow-pr" title="Есть подтверждения">📎 ${d.proofs}</span>` : ''}<span>${esc(d.author)} · ${ago(r.now - d.created_at)}</span></div>
@@ -1277,35 +1301,40 @@ ping();
 setInterval(ping, 30e3);
 document.addEventListener('visibilitychange', ping);
 
-/* ---------- Платное продвижение (оплата картой через Т-Банк) ---------- */
-function promoBox(d, own) {
-  if (!promo || d.hidden || !d.card || d.paid >= d.amount) return;
-  const anchor = $('#payoutBox') || view.querySelector('.pay') || view.querySelector('.flip');
-  if (!anchor) return;
-  const box = document.createElement('div');
-  box.className = 'promo';
-  box.innerHTML = `<button class="linkbtn promo-open" type="button">${own ? 'Помочь долгу найти людей' : 'Продвинуть этот долг'}</button>
-    <div class="promo-body" hidden>
-      <p class="promo-note">Платная услуга сайта — деньги идут на сервер и проверку чеков, не автору. Продвижение даёт показы, а не гарантию помощи.</p>
-      <div class="promo-opts">${Object.entries(promo).map(([k, v]) => `<button class="btn ghost promo-buy" data-k="${k}">${esc(v.name)} · ${rub(v.price)} ₽</button>`).join('')}</div>
-      <p class="promo-err" role="alert"></p>
-    </div>`;
-  anchor.after(box);
-  box.querySelector('.promo-open').onclick = () => { const b = box.querySelector('.promo-body'); b.hidden = !b.hidden; };
-  box.querySelectorAll('.promo-buy').forEach((btn) => btn.onclick = async () => {
-    if (!me) return openAuth({ mode: 'login', then: () => renderDebt(d) });
-    box.querySelectorAll('.promo-buy').forEach((b) => b.disabled = true);
-    box.querySelector('.promo-err').textContent = '';
-    try { const r = await api(`/debts/${d.id}/promo`, { kind: btn.dataset.k }); location.href = r.url; }
-    catch (e) { box.querySelector('.promo-err').textContent = e.message; box.querySelectorAll('.promo-buy').forEach((b) => b.disabled = false); }
-  });
+/* ---------- Проверка долга администрацией (оплата картой через Т-Банк) ---------- */
+function verifyHtml(d) {
+  if (d.verified_at) return `<div class="vbox done"><div class="vbox-h">${VERIFIED_ICON}<b>Долг проверен администрацией</b></div><p>Галочка видна всем, долг выше непроверенных в списке. Если сменишь карту — проверку нужно будет пройти заново.</p></div>`;
+  if (d.verify_state === 'pending') return `<div class="vbox wait"><div class="vbox-h"><b>Долг на проверке</b></div><p>Оплата получена. Модератор посмотрит историю и подтверждения в течение суток — галочка появится сама.</p></div>`;
+  if (!verifyPrice || d.hidden || !d.card || d.paid >= d.amount) return '';
+  return `<div class="vbox">
+    ${d.verify_state === 'rejected' ? `<p class="vbox-rej"><b>Прошлая проверка не пройдена</b>${d.verify_note ? `: ${esc(d.verify_note)}` : ''}. Деньги вернулись на карту. Исправь и попробуй снова.</p>` : ''}
+    <div class="vbox-h">${VERIFIED_ICON}<b>Галочка «Проверено» — ${rub(verifyPrice)} ₽</b></div>
+    <ul class="vbox-list">
+      <li><b>Значок доверия</b> на странице долга и в списке всех долгов</li>
+      <li><b>Выше в списке</b> — проверенные долги стоят перед непроверенными в любой сортировке</li>
+      <li><b>Больше помощи</b> — людям спокойнее переводить, когда видно, что историю проверили</li>
+    </ul>
+    <p class="vbox-how">Модератор вручную смотрит историю, подтверждения и что карта твоя — в течение суток. <b>Не пройдёт — вернём деньги.</b></p>
+    <button class="btn" id="verifyBtn" type="button">Пройти проверку за ${rub(verifyPrice)} ₽</button>
+    <p class="vbox-err" role="alert"></p>
+    ${d.proofs ? '' : '<p class="vbox-tip">Совет: сначала приложи подтверждения (договор, выписку, скриншот долга) — так проверка пройдёт быстрее.</p>'}
+  </div>`;
+}
+function wireVerify(d) {
+  const btn = $('#verifyBtn');
+  if (!btn) return;
+  btn.onclick = async () => {
+    btn.disabled = true; $('.vbox-err').textContent = '';
+    try { location.href = (await api(`/debts/${d.id}/verify`, {})).url; }
+    catch (e) { $('.vbox-err').textContent = e.message; btn.disabled = false; }
+  };
 }
 // Возврат со страницы оплаты банка
 {
-  const q = new URLSearchParams(location.search).get('promo');
+  const q = new URLSearchParams(location.search).get('pay');
   if (q) {
     history.replaceState(null, '', location.pathname + location.hash);
-    setTimeout(() => toast(q === 'ok' ? 'Оплата прошла — продвижение включится через минуту' : 'Оплата не прошла — деньги не списаны'), 600);
+    setTimeout(() => toast(q === 'ok' ? 'Оплата прошла — долг отправлен на проверку' : 'Оплата не прошла — деньги не списаны'), 700);
   }
 }
 })();
