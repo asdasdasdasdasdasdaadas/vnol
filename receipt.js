@@ -47,7 +47,7 @@ function findWhen(c) {
 
 function findOpId(text) {
   const c = text.replace(/[ \t   ]+/g, '');
-  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода)|идентификатор(?:операции|платежа|перевода)?|квитанция|№операции|№документа|№квитанции|кодоперации|idоперации|идентификаторсбп)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})/i);
+  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода)|идентификатор(?:операции|платежа|перевода)?|квитанция|№операции|№документа|№квитанции|кодоперации|id\\n?операции|идентификаторсбп)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})/i);
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -160,7 +160,7 @@ function pickWhen(c, now) {
 
 function opIdOf(text) {
   const c = text.replace(SPACES, "");
-  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода|чека)|идентификатор(?:операции|платежа|перевода)?(?:всбп)?|квитанция|№операции|№документа|№квитанции|№чека|кодоперации|idоперации|идентификаторсбп|operationid|transactionid)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})/i);
+  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода|чека)|идентификатор(?:операции|платежа|перевода)?(?:всбп)?|квитанция|№операции|№документа|№квитанции|№чека|кодоперации|id\n?операции|идентификаторсбп|operationid|transactionid)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})/i);
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -169,11 +169,22 @@ const FAILED = /(статус(?:операции|перевода|платежа
 const PENDING = /(статус(?:операции|перевода|платежа)?[:\n]*(?:вобработке|обрабатывается|ожида|создан|впроцессе))/;
 
 // file: Buffer; opts: { last4, notBefore (мс), now, maxDays, kind: "pdf" | "image" }
+// Текст «вразрядку» (Озон Банк и др.): «П е р е в о д 0 2 . 1 2 . 2 0 2 6» — склеиваем такие строки
+function unspace(text) {
+  return text.split("\n").map((l) => {
+    const t = l.trim().split(/ +/);
+    if (t.length < 5 || t.filter((x) => x.length === 1).length / t.length < 0.7) return l;
+    // склеиваем, но дату и время разделяем: «02.12.202619:43» → «02.12.2026 19:43»
+    return t.join("").replace(/(\d{1,2}[./]\d{1,2}[./]\d{4})(?=\d{1,2}:\d{2})/g, "$1 ");
+  }).join("\n");
+}
+
 function moderateReceipt(file, { last4, notBefore = 0, now = Date.now(), maxDays = 3, kind = "pdf" } = {}) {
   if (kind === "image") return { verdict: "flag", reason: "Чек картинкой — проверит модератор", amounts: [] };
   let text;
   try { text = pdfText(file); } catch (e) { return { verdict: "flag", reason: "PDF не читается (" + (e.message || "ошибка") + ")", amounts: [] }; }
   if (text.replace(/\s/g, "").length < 20) return { verdict: "flag", reason: "В PDF нет текста (скан или картинка)", amounts: [] };
+  text = unspace(text);
   const c = squash(text);
   const lines = c.split("\n");
   if (FAILED.test(c)) return { verdict: "reject", reason: "В чеке написано, что перевод не прошёл. Если деньги всё-таки ушли — приложи чек успешного перевода" };
@@ -194,9 +205,17 @@ function moderateReceipt(file, { last4, notBefore = 0, now = Date.now(), maxDays
   }
 
   // Сумма
-  const amount = findAmount(c);
-  const amounts = allAmounts(c);
+  let amount = findAmount(c);
+  let amounts = allAmounts(c);
   if (amount && !amounts.includes(Math.floor(amount))) amounts.push(Math.floor(amount));
+  // Комиссия: если в чеке есть и сумма, и «итого = сумма + комиссия» — засчитываем только сумму (комиссию автор не получил)
+  let withFee = null;
+  const fm = c.match(/комисси[яи](?:банка)?[:\n]*(\d{1,9})(?:[.,]\d{1,2})?(?:₽|руб|rub|р)/);
+  const fee = fm ? Number(fm[1]) : 0;
+  if (fee > 0) {
+    const total = amounts.find((t) => amounts.includes(t - fee) && t - fee > 0);
+    if (total) { withFee = total; amounts = amounts.filter((x) => x !== total); if (Math.floor(amount) === total) amount = total - fee; }
+  }
   if (!amounts.length) flags.push("не нашли сумму");
 
   // Дата
@@ -213,7 +232,7 @@ function moderateReceipt(file, { last4, notBefore = 0, now = Date.now(), maxDays
   const opId = opIdOf(text);
   // Отпечаток перевода: карта + время с секундами; без секунд — ещё и сумма (двое могут перевести в одну минуту)
   const fp = when && when.hasTime ? last4 + "|" + when.stamp + (when.hasSec ? "" : "|" + (amount || amounts[0] || "")) : null;
-  const out = { amount: amount ? Math.floor(amount) : amounts.length === 1 ? amounts[0] : null, amounts, opId, at: when ? when.at : null, fingerprint: fp };
+  const out = { amount: amount ? Math.floor(amount) : amounts.length === 1 ? amounts[0] : null, amounts, withFee, opId, at: when ? when.at : null, fingerprint: fp };
   return flags.length ? { verdict: "flag", reason: "Проверить: " + flags.join("; "), ...out } : { verdict: "ok", ...out };
 }
 
