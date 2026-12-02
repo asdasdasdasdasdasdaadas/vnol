@@ -82,4 +82,36 @@ function checkReceipt(pdf, { last4, notBefore = 0, now = Date.now(), maxDays = 3
   return { amount: Math.floor(amount), opId, at: when.at, fingerprint: `${last4}|${Math.round(amount * 100)}|${when.stamp}` };
 }
 
-module.exports = { checkReceipt, pdfText };
+// Автомодерация: вердикт по чеку.
+//   reject — в чеке явное противоречие (другая карта, перевод не прошёл, старая дата) — не засчитываем;
+//   flag   — чек не удалось разобрать полностью — засчитываем, но кладём в очередь админу;
+//   ok     — карта, сумма и дата сошлись.
+// opts: { last4, notBefore, now, maxDays }
+function moderateReceipt(pdf, { last4, notBefore = 0, now = Date.now(), maxDays = 3 }) {
+  let text;
+  try { text = pdfText(pdf); } catch (e) { return { verdict: 'flag', reason: 'PDF не читается: ' + (e.message || 'ошибка') }; }
+  if (text.replace(/\s/g, '').length < 20) return { verdict: 'flag', reason: 'В PDF нет текста (скан или картинка)' };
+  const c = compact(text);
+  if (/(отклон|отменен|отменён|неуспеш|невыполн|непроведен|непрошел|непрошёл|ошибкаперевода|вобработке|ожидаетподтвержд)/.test(c)) {
+    return { verdict: 'reject', reason: 'Чек не подтверждает успешный перевод. Если перевод ещё в обработке — приложи чек, когда он пройдёт' };
+  }
+  const flags = [];
+  const cards = last4s(c);
+  if (cards.size && !cards.has(String(last4))) return { verdict: 'reject', reason: `В чеке другая карта получателя — нужен перевод на карту •••• ${last4}` };
+  if (!cards.size) flags.push('не видно карту получателя');
+  const amount = findAmount(c);
+  if (!amount) flags.push('не нашли сумму');
+  const when = findWhen(c);
+  if (when) {
+    const day = 864e5;
+    if (when.at > now + (when.hasTime ? 36e5 : day)) return { verdict: 'reject', reason: 'Дата в чеке — в будущем' };
+    if (when.at < now - maxDays * day) return { verdict: 'reject', reason: `Чек старше ${maxDays} дней — принимаем только свежие переводы` };
+    if (when.at < notBefore - (when.hasTime ? 10 * 60e3 : day)) return { verdict: 'reject', reason: 'Перевод сделан раньше, чем опубликован долг' };
+  } else flags.push('не нашли дату');
+  const opId = findOpId(text);
+  const out = { amount: amount ? Math.floor(amount) : null, opId, at: when ? when.at : null,
+    fingerprint: amount && when ? `${last4}|${Math.round(amount * 100)}|${when.stamp}` : null };
+  return flags.length ? { verdict: 'flag', reason: 'Чек разобран не полностью: ' + flags.join(', '), ...out } : { verdict: 'ok', ...out };
+}
+
+module.exports = { checkReceipt, moderateReceipt, pdfText };

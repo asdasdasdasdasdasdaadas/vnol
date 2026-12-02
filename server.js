@@ -13,7 +13,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { legalPage, operator, CONSENT_VERSION } = require('./legal');
 const { createPush } = require('./push');
-const { checkReceipt } = require('./receipt');
+const { moderateReceipt } = require('./receipt');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
@@ -211,7 +211,8 @@ const SITE_TITLE = 'в ноль.';
 const push = createPush({ db, kvGet, kvSet,
   subject: process.env.OPERATOR_EMAIL ? `mailto:${process.env.OPERATOR_EMAIL.trim()}` : (IS_HTTPS ? PUBLIC_URL : 'mailto:admin@vnol.org') });
 try { db.exec('ALTER TABLE debts ADD COLUMN card TEXT'); } catch {}
-try { db.exec('ALTER TABLE users ADD COLUMN bonus INTEGER NOT NULL DEFAULT 0'); } catch {} // ₽ к праву выложить долг, добавленные админом
+try { db.exec('ALTER TABLE users ADD COLUMN bonus INTEGER NOT NULL DEFAULT 0'); } catch {}
+// ₽ к праву выложить долг, добавленные админом
 try { db.exec('ALTER TABLE fees ADD COLUMN granted_by INTEGER'); } catch {} // право выдал админ (id), а не заработано помощью // карта автора для переводов (показывается всем)
 // Один раз: напомнить авторам открытых долгов без карты, что её нужно указать
 setTimeout(() => {
@@ -232,6 +233,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS receipts (      -- принятые чеки
   paid_at INTEGER,
   created_at INTEGER NOT NULL
 )`);
+// Автомодерация чеков: ok · flag (засчитан, ждёт админа; файл хранится до решения, не дольше 30 дней) · reverted (зачисление отменено)
+try { db.exec("ALTER TABLE receipts ADD COLUMN status TEXT NOT NULL DEFAULT 'ok'"); } catch {}
+try { db.exec('ALTER TABLE receipts ADD COLUMN reason TEXT'); } catch {}
+try { db.exec('ALTER TABLE receipts ADD COLUMN pdf BLOB'); } catch {}
+try { db.exec('ALTER TABLE receipts ADD COLUMN asked INTEGER'); } catch {}
+try { db.exec('ALTER TABLE receipts ADD COLUMN reviewed_at INTEGER'); } catch {}
+db.exec('CREATE INDEX IF NOT EXISTS receipts_status ON receipts(status)'); 
 const rubPush = (n) => Math.round(n).toLocaleString('ru-RU').replace(/[\s,]/g, ' ');
 function statsText() {
   const day = Date.now() - 864e5;
@@ -339,6 +347,29 @@ function settleInvoice(invId) {
     for (const h of helpers) push.notifyUser(h.user_id, { title: 'Долг закрыт в ноль 🎉', body: `«${d.title}» — ты помог его закрыть`, url: `/d/${d.id}`, tag: `closed-${d.id}` });
   }
 }
+
+// Отменить зачисление по чеку (фейк): снять сумму с долга, убрать платёж и неиспользованное право
+function revertReceipt(rc) {
+  return tx(() => {
+    const inv = rc.invoice_id && db.prepare('SELECT * FROM invoices WHERE id = ?').get(rc.invoice_id);
+    const pay = inv && db.prepare('SELECT * FROM payments WHERE invoice_id = ?').get(inv.id);
+    if (pay) {
+      db.prepare('DELETE FROM payments WHERE id = ?').run(pay.id);
+      db.prepare('UPDATE debts SET paid = MAX(0, paid - ?) WHERE id = ?').run(pay.amount, pay.debt_id);
+    }
+    let feeKept = false;
+    if (inv) {
+      db.prepare("UPDATE invoices SET status = 'reverted', earn_post = 0 WHERE id = ?").run(inv.id);
+      const fee = db.prepare('SELECT * FROM fees WHERE invoice_id = ?').get(inv.id);
+      if (fee && fee.used_by_debt == null) db.prepare('DELETE FROM fees WHERE id = ?').run(fee.id);
+      else if (fee) feeKept = true;
+    }
+    db.prepare("UPDATE receipts SET status = 'reverted', pdf = NULL, reviewed_at = ? WHERE id = ?").run(Date.now(), rc.id);
+    return { amount: pay ? pay.amount : 0, feeKept };
+  });
+}
+// Спорные чеки храним не дольше 30 дней
+setInterval(() => { db.prepare('UPDATE receipts SET pdf = NULL WHERE pdf IS NOT NULL AND created_at < ?').run(Date.now() - 30 * 864e5); }, 36e5).unref();
 
 // Гость помог, потом вошёл или зарегистрировался — привязываем его помощь к аккаунту
 function claimGuest(userId, guestId) {
@@ -728,30 +759,35 @@ async function api(req, res, url) {
     const sha = crypto.createHash('sha256').update(pdf).digest('hex');
     if (db.prepare('SELECT 1 FROM receipts WHERE sha = ?').get(sha)) return send(res, 409, { error: 'Этот чек уже засчитан' });
     if (!pdf.subarray(0, 1024).includes("%PDF")) return send(res, 400, { error: "Это не PDF — прикрепи чек перевода в формате PDF" });
-    // Упрощённый приём: любой PDF-чек засчитывается. Сумму берём ту, что указал помощник, а если не указал — из чека.
-    // Чек всё равно читаем (без отказов), чтобы поймать повторную отправку одного и того же перевода.
+    // Автомодерация: явное противоречие — отказ; не разобрали — засчитываем, но в очередь админу
     const last4 = d.card.slice(-4);
-    let r = {}; try { r = checkReceipt(pdf, { last4, notBefore: 0, maxDays: 36500 }); } catch {}
-    const parsed = !r.error && r.fingerprint ? r : null;
+    let r; try { r = moderateReceipt(pdf, { last4, notBefore: d.created_at, maxDays: RECEIPT_MAX_DAYS }); } catch (e) { r = { verdict: 'flag', reason: 'Ошибка разбора: ' + e.message }; }
+    if (r.verdict === 'reject') {
+      notify(`🧾 <b>Чек отклонён</b> · долг №${d.id}\n${tgEsc(r.reason)}`);
+      return send(res, 400, { error: r.reason });
+    }
     const asked = toInt(body.amount);
-    const sum = asked > 0 ? asked : parsed ? parsed.amount : 0;
-    if (!sum) return send(res, 400, { error: "Укажи, сколько ты перевёл" });
+    // сумма из чека главнее: указал больше, чем в чеке, — засчитываем по чеку
+    let sum = r.amount ? (asked > 0 ? Math.min(asked, r.amount) : r.amount) : asked > 0 ? asked : 0;
+    if (!sum) return send(res, 400, { error: 'Укажи, сколько ты перевёл' });
     if (sum < MIN_PAY) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
-    if (sum > 10_000_000) return send(res, 400, { error: "Проверь сумму" });
-    const opKey = parsed && parsed.opId ? `${last4}|${parsed.opId}` : null;
-    const fingerprint = parsed ? parsed.fingerprint : `sha:${sha}`;
+    if (sum > 10_000_000) return send(res, 400, { error: 'Проверь сумму' });
+    const flagged = r.verdict === 'flag';
+    const opKey = r.opId ? `${last4}|${r.opId}` : null;
+    const fingerprint = r.fingerprint || `sha:${sha}`;
     const amount = Math.min(sum, left);
     const invId = tx(() => {
       if (db.prepare('SELECT 1 FROM receipts WHERE sha = ? OR fingerprint = ? OR (op_key IS NOT NULL AND op_key = ?)').get(sha, fingerprint, opKey)) return null;
       const id = newInvoice(user, guestId, d, amount, w.wish);
-      db.prepare('INSERT INTO receipts (debt_id, invoice_id, sha, op_key, fingerprint, amount, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(d.id, id, sha, opKey, fingerprint, sum, parsed ? parsed.at : null, Date.now());
+      db.prepare('INSERT INTO receipts (debt_id, invoice_id, sha, op_key, fingerprint, amount, paid_at, created_at, status, reason, pdf, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(d.id, id, sha, opKey, fingerprint, sum, r.at ?? null, Date.now(), flagged ? 'flag' : 'ok', r.reason || null, flagged ? pdf : null, asked > 0 ? asked : null);
       return id;
     });
     if (!invId) return send(res, 409, { error: 'Этот перевод уже засчитан' });
     settleInvoice(invId);
+    if (flagged) notify(`⚠️ <b>Чек на проверку</b> · долг №${d.id} · +${rubTg(amount)} ₽\n${tgEsc(r.reason)}\nАдминка: ${PUBLIC_URL}/#/admin`);
     const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
-    return send(res, 200, { debt: publicDebt(d.id), paid: amount, receiptAmount: parsed ? parsed.amount : null, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
+    return send(res, 200, { debt: publicDebt(d.id), paid: amount, receiptAmount: r.amount || null, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
   }
 
   // Карта для переводов: указать / сменить (только автор, с паролем)
@@ -835,6 +871,38 @@ async function api(req, res, url) {
   }
 
   // Админка: найти пользователя по почте, выдать право выложить долг, добавить на баланс
+  // Админка: очередь чеков автомодерации
+  if (route === 'GET /api/admin/receipts') {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    const status = ['flag', 'ok', 'reverted'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'flag';
+    const rows = db.prepare(`SELECT r.id, r.debt_id, d.title, r.amount, r.asked, r.reason, r.status, r.created_at, r.paid_at, r.pdf IS NOT NULL AS hasPdf,
+        i.user_id, u.email, i.amount AS credited
+      FROM receipts r JOIN debts d ON d.id = r.debt_id LEFT JOIN invoices i ON i.id = r.invoice_id LEFT JOIN users u ON u.id = i.user_id
+      WHERE r.status = ? ORDER BY r.id DESC LIMIT 200`).all(status);
+    const counts = Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS c FROM receipts GROUP BY status').all().map((x) => [x.status, x.c]));
+    return send(res, 200, { rows, counts });
+  }
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/admin\/receipts\/(\d{1,12})\/pdf$/))) {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    const rc = db.prepare('SELECT pdf FROM receipts WHERE id = ?').get(Number(m[1]));
+    if (!rc || !rc.pdf) return send(res, 404, { error: 'Файл не сохранён' });
+    res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `inline; filename="receipt-${m[1]}.pdf"`, 'Cache-Control': 'no-store', 'Content-Security-Policy': "sandbox; default-src 'none'" });
+    return res.end(Buffer.from(rc.pdf));
+  }
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/admin\/receipts\/(\d{1,12})\/(ok|revert)$/))) {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    const rc = db.prepare('SELECT * FROM receipts WHERE id = ?').get(Number(m[1]));
+    if (!rc) return send(res, 404, { error: 'Нет такого чека' });
+    if (rc.status === 'reverted') return send(res, 400, { error: 'Зачисление уже отменено' });
+    if (m[2] === 'ok') {
+      db.prepare("UPDATE receipts SET status = 'ok', pdf = NULL, reviewed_at = ? WHERE id = ?").run(Date.now(), rc.id);
+      return send(res, 200, { ok: true });
+    }
+    const out = revertReceipt(rc);
+    notify(`↩️ <b>Зачисление по чеку отменено</b> · долг №${rc.debt_id} · −${rubTg(out.amount)} ₽ · админ ${uid(user.id)}${out.feeKept ? '\n⚠️ право выложить долг уже использовано' : ''}`);
+    return send(res, 200, { ok: true, ...out });
+  }
+
   // Админка: список долгов с почтами авторов и суммами (топ по собранному, новые и т. п.)
   if (route === 'GET /api/admin/debts') {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });

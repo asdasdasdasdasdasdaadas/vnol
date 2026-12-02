@@ -455,3 +455,9 @@ body.on-debt main { padding-bottom: 34px; }
   .adm-debt { grid-template-columns: minmax(0, 1fr); }
   .adm-n { display: none; }
 }
+.adm-rc { margin-top: 12px; }
+.adm-rcrow { grid-template-columns: minmax(0, 1fr); }
+.adm-rcact { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.adm-rcact .btn { height: 40px; padding: 0 16px; font-size: 14px; }
+.adm-danger { background: #c2410c; color: #fff; }
+.adm-danger:hover { background: #9a3412; }

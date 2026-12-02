@@ -580,6 +580,11 @@ async function adminView() {
     </form>
     <div class="err" id="admErr"></div>
     <div id="admUser"></div>
+    <div class="section-h adm-sec">Чеки</div>
+    <div class="adm-chips" id="admRcTabs">
+      <button class="chip on" data-v="flag">На проверке</button><button class="chip" data-v="ok">Принятые</button><button class="chip" data-v="reverted">Отменённые</button>
+    </div>
+    <div class="adm-list adm-rc" id="admRc"></div>
     <div class="section-h adm-sec">Сводка</div>
     <div class="adm-sum" id="admSum0"></div>
     <div class="section-h adm-sec">Долги</div>
@@ -629,6 +634,40 @@ async function adminView() {
     e.preventDefault(); $('#admErr').textContent = ''; $('#admUser').innerHTML = '';
     try { show(await api('/admin/user', { email: e.target.email.value.trim() })); } catch (err) { $('#admErr').textContent = err.message; }
   };
+  // --- чеки автомодерации
+  let rcStatus = 'flag';
+  const RC_ST = { flag: 'на проверке', ok: 'принят', reverted: 'зачисление отменено' };
+  const loadRc = async () => {
+    let r; try { r = await api('/admin/receipts?status=' + rcStatus); } catch (e) { $('#admRc').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+    const n = r.counts.flag || 0;
+    view.querySelector('#admRcTabs [data-v="flag"]').textContent = n ? `На проверке · ${n}` : 'На проверке';
+    $('#admRc').innerHTML = r.rows.length ? r.rows.map((c) => `<div class="adm-debt adm-rcrow" data-id="${c.id}">
+        <div class="adm-main">
+          <a class="adm-t" href="#/d/${c.debt_id}">+${rub(c.credited ?? c.amount)} ₽ → №${c.debt_id} · ${esc(c.title)}</a>
+          <div class="adm-who">${c.email ? `от <button class="linkbtn inline adm-mail" data-e="${esc(c.email)}">${esc(c.email)}</button>` : 'от гостя'} · ${day(c.created_at)}${c.asked && c.asked !== c.amount ? ` · указал ${rub(c.asked)} ₽` : ''}</div>
+          <div class="adm-meta"><span>${c.reason ? esc(c.reason) : 'карта, сумма и дата сошлись'}</span><span>${RC_ST[c.status]}</span></div>
+          ${c.status === 'reverted' ? '' : `<div class="adm-rcact">
+            ${c.hasPdf ? `<a class="btn ghost" href="/api/admin/receipts/${c.id}/pdf" target="_blank" rel="noopener">Открыть PDF</a>` : ''}
+            ${c.status === 'flag' ? '<button class="btn ghost" data-a="ok">Всё ок</button>' : ''}
+            <button class="btn adm-danger" data-a="revert">Отменить зачисление</button>
+          </div>`}
+        </div>
+      </div>`).join('') : `<p class="lead">${rcStatus === 'flag' ? 'Спорных чеков нет 🎉' : 'Пусто'}</p>`;
+    view.querySelectorAll('#admRc .adm-mail').forEach((b) => b.onclick = () => {
+      const f = $('#admFind'); f.email.value = b.dataset.e; f.requestSubmit(); window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+    view.querySelectorAll('#admRc [data-a]').forEach((b) => b.onclick = async () => {
+      const id = b.closest('.adm-rcrow').dataset.id;
+      if (b.dataset.a === 'revert' && !confirm('Отменить зачисление? Сумма снимется с долга, право выложить долг (если ещё не использовано) заберётся.')) return;
+      b.disabled = true;
+      try { await api(`/admin/receipts/${id}/${b.dataset.a}`, {}); toast(b.dataset.a === 'ok' ? 'Чек принят' : 'Зачисление отменено'); loadRc(); loadDebts(); }
+      catch (e) { toast(e.message); b.disabled = false; }
+    });
+  };
+  view.querySelectorAll('#admRcTabs .chip').forEach((c) => c.onclick = () => {
+    view.querySelectorAll('#admRcTabs .chip').forEach((x) => x.classList.toggle('on', x === c));
+    rcStatus = c.dataset.v; loadRc();
+  });
   // --- список долгов
   const st = { sort: 'paid', status: 'all', q: '' };
   const HID = { 1: 'скрыт админом', 2: 'скрыт жалобами', 3: 'автор удалил аккаунт' };
@@ -671,7 +710,7 @@ async function adminView() {
   });
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
   let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
-  loadDebts();
+  loadDebts(); loadRc();
   setTimeout(() => $('#admFind').email.focus(), 30);
 }
 
