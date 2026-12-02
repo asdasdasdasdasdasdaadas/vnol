@@ -19,7 +19,7 @@ function findAmount(c) {
   while ((m = kw.exec(c))) {
     const after = c.slice(m.index + m[0].length, m.index + m[0].length + 24);
     if (/^комисс/.test(after)) continue;
-    const v = after.match(new RegExp(`^${num}(?:₽|руб|rub|р\\.|р(?![а-я])|\\n|$)`));
+    const v = after.match(new RegExp(`^${num}(?:₽|руб|rub|rur|р\\.|р(?![а-я])|\\n|$)`));
     if (v) return Number(v[1]) + (v[2] ? Number(v[2].padEnd(2, '0')) / 100 : 0);
   }
   // запасной путь: единственная ненулевая сумма с ₽ / руб
@@ -47,7 +47,7 @@ function findWhen(c) {
 
 function findOpId(text) {
   const c = text.replace(/[ \t   ]+/g, '');
-  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода)|идентификатор(?:операции|платежа|перевода)?|квитанция|№операции|№документа|№квитанции|кодоперации|id\\n?операции|идентификаторсбп)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})/i);
+  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода)|идентификатор(?:операции|платежа|перевода)?|квитанция|№операции|№документа|№квитанции|кодоперации|id\\n?операции|идентификаторсбп)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})(?![a-z0-9\-*•·x])/i);
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -160,7 +160,7 @@ function pickWhen(c, now) {
 
 function opIdOf(text) {
   const c = text.replace(SPACES, "");
-  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода|чека)|идентификатор(?:операции|платежа|перевода)?(?:всбп)?|квитанция|№операции|№документа|№квитанции|№чека|кодоперации|id\n?операции|идентификаторсбп|operationid|transactionid)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})/i);
+  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода|чека)(?:вбанке)?|идентификатор(?:операции|платежа|перевода)?(?:всбп)?|квитанция|№операции|№документа|№квитанции|№чека|кодоперации|id\n?операции|идентификаторсбп|operationid|transactionid)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})(?![a-z0-9\-*•·x])/i);
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -210,10 +210,13 @@ function moderateReceipt(file, { last4, notBefore = 0, now = Date.now(), maxDays
   if (amount && !amounts.includes(Math.floor(amount))) amounts.push(Math.floor(amount));
   // Комиссия: если в чеке есть и сумма, и «итого = сумма + комиссия» — засчитываем только сумму (комиссию автор не получил)
   let withFee = null;
-  const fm = c.match(/комисси[яи](?:банка)?[:\n]*(\d{1,9})(?:[.,]\d{1,2})?(?:₽|руб|rub|р)/);
-  const fee = fm ? Number(fm[1]) : 0;
+  const fm = c.match(/комисси[яи](?:банка)?[:\n]*(\d{1,9})(?:[.,](\d{1,2}))?(?:₽|руб|rub|rur|р)/);
+  const fee = fm ? Math.floor(Number(fm[1])) : 0;
+  const feeExact = fm ? Number(fm[1]) + (fm[2] ? Number(fm[2].padEnd(2, "0")) / 100 : 0) : 0;
   if (fee > 0) {
-    const total = amounts.find((t) => amounts.includes(t - fee) && t - fee > 0);
+    // пара «итого = сумма + комиссия» — только по точным суммам с копейками (100 и 50,95 — не пара)
+    const exact = [...c.matchAll(/(\d{1,9})(?:[.,](\d{1,2}))?(?:₽|руб|rub|rur|р\.|р(?![а-я]))/g)].map((a) => Number(a[1]) + (a[2] ? Number(a[2].padEnd(2, "0")) / 100 : 0));
+    const total = amounts.find((t) => t - fee > 0 && amounts.includes(t - fee) && exact.some((x) => Math.floor(x) === t && exact.some((y) => Math.abs(x - feeExact - y) < 0.005)));
     if (total) { withFee = total; amounts = amounts.filter((x) => x !== total); if (Math.floor(amount) === total) amount = total - fee; }
     else {
       // Пары нет. Если сумма подписана как сумма перевода («Сумма», «Сумма перевода») — комиссия сверху, сумму не трогаем.

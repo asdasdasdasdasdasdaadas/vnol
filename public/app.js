@@ -379,6 +379,10 @@ const closeXfer = () => { if (xferDlg.open) xferDlg.close(); xferPdf = null; };
 $('#xferClose').onclick = closeXfer;
 xferDlg.addEventListener('cancel', (e) => { e.preventDefault(); closeXfer(); });
 xferDlg.addEventListener('click', (e) => { if (e.target === xferDlg) closeXfer(); });
+$('#xferMemoCopy').onclick = async () => {
+  const t = $('#xferMemo').textContent;
+  try { await navigator.clipboard.writeText(t); toast('Текст скопирован — вставь его в сообщение к переводу'); } catch { toast(t); }
+};
 $('#xferCopy').onclick = async () => {
   const num = (xferDebt?.card || '');
   try { await navigator.clipboard.writeText(num); toast('Номер карты скопирован'); }
@@ -1148,16 +1152,25 @@ async function listView() {
     </div>
     <p class="list-total" id="lsTotal"></p>
     <div class="list-rows" id="lsRows"></div>
-    <div class="center"><button class="btn ghost" id="lsMore" type="button" hidden>Показать ещё</button></div>
+    <div class="list-more" id="lsMore" aria-hidden="true" hidden>${'<div class="lrow skel"><i></i><i></i><i></i></div>'.repeat(2)}</div>
+    <p class="list-end" id="lsEnd" hidden></p>
   </div>`;
-  const rowsBox = $('#lsRows'), more = $('#lsMore');
-  let seq = 0;
+  // Бесконечная лента: следующая порция подгружается, когда до конца списка остаётся ~1,5 экрана
+  const rowsBox = $('#lsRows'), more = $('#lsMore'), end = $('#lsEnd');
+  let seq = 0, hasMore = false, loading = false, seen = new Set();
+  const nearEnd = () => more.getBoundingClientRect().top < innerHeight * 2.5;
   const load = async (append) => {
     const my = ++seq;
-    if (!append) { st.offset = 0; rowsBox.classList.add('busy'); }
-    let r; try { r = await api(`/debts?sort=${st.sort}&status=${st.status}&offset=${st.offset}`); } catch (e) { toast(e.message); return; }
+    if (!append) { st.offset = 0; seen = new Set(); hasMore = false; rowsBox.classList.add('busy'); end.hidden = true; }
+    loading = true; more.hidden = !append;
+    let r; try { r = await api(`/debts?sort=${st.sort}&status=${st.status}&offset=${st.offset}`); }
+    catch (e) { if (my === seq) { loading = false; more.hidden = true; rowsBox.classList.remove('busy'); toast(e.message); } return; }
     if (my !== seq || !rowsBox.isConnected) return;
+    loading = false;
     rowsBox.classList.remove('busy');
+    st.offset += r.debts.length;
+    r.debts = r.debts.filter((d) => !seen.has(d.id)); // пока листали, могли появиться новые долги — без повторов
+    r.debts.forEach((d) => seen.add(d.id));
     $('#lsTotal').textContent = r.total ? `${r.total} ${plural(r.total, 'долг', 'долга', 'долгов')}` : '';
     const html = r.debts.map((d) => {
       const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
@@ -1170,15 +1183,30 @@ async function listView() {
     }).join('');
     if (append) rowsBox.insertAdjacentHTML('beforeend', html); else rowsBox.innerHTML = html || `<p class="lead center">${st.status === 'closed' ? 'Закрытых долгов пока нет' : 'Открытых долгов нет'}</p>`;
     rowsBox.querySelectorAll('.bar i[data-w]').forEach((x) => { x.style.width = Number(x.dataset.w) + '%'; x.removeAttribute('data-w'); });
-    st.offset += r.debts.length;
-    more.hidden = !r.more;
+    hasMore = r.more;
+    more.hidden = !hasMore;
+    end.hidden = hasMore || !seen.size || seen.size < 6;
+    end.textContent = st.status === 'closed' ? 'Это все закрытые долги 💚' : 'Ты долистал до конца — спасибо, что смотришь 💚';
+    if (hasMore && nearEnd()) load(true); // экран высокий — сразу догружаем ещё
   };
+  const io = new IntersectionObserver((es) => {
+    if (!more.isConnected) return io.disconnect();
+    if (es.some((e) => e.isIntersecting) && hasMore && !loading) load(true);
+  }, { rootMargin: '0px 0px 150% 0px' });
+  io.observe(more);
+  // запасной путь (старые браузеры, фоновые вкладки): проверяем и при прокрутке
+  let tick = 0;
+  const onScroll = () => {
+    if (!more.isConnected) return removeEventListener('scroll', onScroll);
+    if (tick) return;
+    tick = setTimeout(() => { tick = 0; if (hasMore && !loading && nearEnd()) load(true); }, 120);
+  };
+  addEventListener('scroll', onScroll, { passive: true });
   const chips = (sel, key) => view.querySelectorAll(sel + ' .chip').forEach((c) => c.onclick = () => {
     view.querySelectorAll(sel + ' .chip').forEach((x) => x.classList.toggle('on', x === c));
     st[key] = c.dataset.v; store.set(key === 'sort' ? 'listSort' : 'listStatus', c.dataset.v); load(false);
   });
   chips('#lsSort', 'sort'); chips('#lsStatus', 'status');
-  more.onclick = () => load(true);
   load(false);
 }
 
