@@ -30,6 +30,16 @@ button, input, textarea { font: inherit; color: inherit; }
 #view > * > *:nth-child(4) { animation-delay: .12s; } #view > * > *:nth-child(5) { animation-delay: .16s; }
 #view > * > *:nth-child(n+6) { animation-delay: .2s; }
 
+/* Уведомление сверху */
+.notice { background: var(--green-soft); color: var(--green-deep); font-size: 14px; line-height: 1.4; }
+.notice .wrap { display: flex; align-items: center; justify-content: center; gap: 12px; padding-top: 8px; padding-bottom: 8px; text-align: center; }
+.notice-x { flex: none; width: 28px; height: 28px; border: 0; border-radius: 50%; background: transparent; color: inherit; font-size: 20px; line-height: 1; cursor: pointer; }
+.notice-x:hover { background: color-mix(in srgb, var(--green) 15%, transparent); }
+/* На странице долга (без прокрутки) плашка забирает место у отступов шапки */
+body.on-debt:has(#notice) header { padding: 6px 0; }
+body.on-debt:has(#notice) main { padding-top: 4px; }
+@media (max-width: 600px) { .notice { font-size: 13px; } .notice .wrap { padding-top: 6px; padding-bottom: 6px; } }
+
 /* Шапка */
 header { padding: clamp(10px, 2.2vh, 24px) 0; }
 header .wrap { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
