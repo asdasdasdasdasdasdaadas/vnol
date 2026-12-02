@@ -245,10 +245,13 @@ data.db            база (создаётся сама, в git не попад
 | POST | `/api/debts/:id/proofs` | автор: добавить подтверждение `{image: base64}` |
 | GET | `/api/proofs/:id` | картинка подтверждения |
 | POST | `/api/proofs/:id/delete` | удалить подтверждение (автор или админ) |
-| POST | `/api/debts/:id/verify` | автор: оплатить проверку → `{url}` страницы оплаты Т-Банка |
+| POST | `/api/debts/:id/vdocs` | автор: приложить данные для проверки `{file: base64}` (картинка или PDF, до 6) |
+| POST | `/api/vdocs/:id/delete` | автор: убрать файл до оплаты |
+| GET | `/api/vdocs/:id` | файл данных для проверки (автор и админ) |
+| POST | `/api/debts/:id/verify` | автор: оплатить проверку `{comment}` → `{url}` страницы оплаты Т-Банка (нужен хотя бы один файл) |
 | POST | `/api/pay/tbank` | HTTP-вебхук Т-Банка со статусами платежа (проверяется подпись Token) |
 | GET | `/api/admin/verify` | админ: очередь оплаченных проверок |
-| POST | `/api/admin/verify/:id` | админ: `{ok: true}` — галочка, `{ok: false, note}` — отказ с автовозвратом |
+| POST | `/api/admin/verify/:id` | админ: `{ok: true}` — галочка, `{ok: false, note}` — отказ (без возврата); данные удаляются в обоих случаях |
 | GET | `/api/debts/:id/history` | автор: история помощи со статусами чеков |
 | GET | `/api/debts/:id/receipts/:rid` | автор: файл чека |
 | POST | `/api/debts/:id/card` | указать / сменить карту для переводов `{card, password, cardPublic}` |

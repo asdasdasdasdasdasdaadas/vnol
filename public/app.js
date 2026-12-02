@@ -750,13 +750,15 @@ async function adminView() {
     $('#admVerN').textContent = r.rows.length ? r.rows.length : '';
     $('#admVerify').innerHTML = r.rows.length ? r.rows.map((d) => `<div class="adm-vrow" data-id="${d.id}">
         <a href="#/d/${d.id}"><b>№${d.id}</b> «${esc(d.title)}»</a> · ${esc(d.author)} · ${rub(d.amount)} ₽ · подтверждений: ${d.proofs}${d.hidden ? ' · <b>скрыт</b>' : ''}
-        <div class="adm-vact"><button class="btn" data-a="ok">Проверено ✓</button><input class="field" placeholder="причина отказа — увидит автор" maxlength="300"><button class="btn ghost" data-a="no">Отклонить и вернуть деньги</button></div>
+        ${d.comment ? `<p class="adm-vcom">${esc(d.comment)}</p>` : ''}
+        <div class="adm-vdocs">${d.vdocs.map((v, i) => `<a href="/api/vdocs/${v.id}" target="_blank" rel="noopener">${v.mime === 'application/pdf' ? 'PDF' : 'Фото'} ${i + 1}</a>`).join('')}</div>
+        <div class="adm-vact"><button class="btn" data-a="ok">Проверено ✓</button><input class="field" placeholder="причина отказа — увидит автор" maxlength="300"><button class="btn ghost" data-a="no">Отклонить</button></div>
       </div>`).join('') : '<p class="adm-state">Очередь пуста</p>';
     $('#admVerify').querySelectorAll('button[data-a]').forEach((b) => b.onclick = async () => {
       const row = b.closest('.adm-vrow');
       try {
-        const r2 = await api(`/admin/verify/${row.dataset.id}`, { ok: b.dataset.a === 'ok', note: row.querySelector('input').value });
-        toast(b.dataset.a === 'ok' ? 'Галочка выдана' : r2.refunded ? `Отклонено, возврат ${r2.refunded} ₽` : 'Отклонено — верни деньги вручную в кабинете Т-Банка');
+        await api(`/admin/verify/${row.dataset.id}`, { ok: b.dataset.a === 'ok', note: row.querySelector('input').value });
+        toast(b.dataset.a === 'ok' ? 'Галочка выдана, данные удалены' : 'Отклонено, данные удалены');
         loadVerify();
       } catch (err) { toast(err.message); }
     });
@@ -1304,28 +1306,63 @@ document.addEventListener('visibilitychange', ping);
 /* ---------- Проверка долга администрацией (оплата картой через Т-Банк) ---------- */
 function verifyHtml(d) {
   if (d.verified_at) return `<div class="vbox done"><div class="vbox-h">${VERIFIED_ICON}<b>Долг проверен администрацией</b></div><p>Галочка видна всем, долг выше непроверенных в списке. Если сменишь карту — проверку нужно будет пройти заново.</p></div>`;
-  if (d.verify_state === 'pending') return `<div class="vbox wait"><div class="vbox-h"><b>Долг на проверке</b></div><p>Оплата получена. Модератор посмотрит историю и подтверждения в течение суток — галочка появится сама.</p></div>`;
+  if (d.verify_state === 'pending') return `<div class="vbox wait"><div class="vbox-h"><b>Долг на проверке</b></div><p>Оплата получена, данные у модератора. Решение — в течение суток, галочка появится сама.</p></div>`;
   if (!verifyPrice || d.hidden || !d.card || d.paid >= d.amount) return '';
   return `<div class="vbox">
-    ${d.verify_state === 'rejected' ? `<p class="vbox-rej"><b>Прошлая проверка не пройдена</b>${d.verify_note ? `: ${esc(d.verify_note)}` : ''}. Деньги вернулись на карту. Исправь и попробуй снова.</p>` : ''}
+    ${d.verify_state === 'rejected' ? `<p class="vbox-rej"><b>Прошлая проверка не пройдена</b>${d.verify_note ? `: ${esc(d.verify_note)}` : ''}. Исправь и закажи снова.</p>` : ''}
     <div class="vbox-h">${VERIFIED_ICON}<b>Галочка «Проверено» — ${rub(verifyPrice)} ₽</b></div>
     <ul class="vbox-list">
       <li><b>Значок доверия</b> на странице долга и в списке всех долгов</li>
       <li><b>Выше в списке</b> — проверенные долги стоят перед непроверенными в любой сортировке</li>
       <li><b>Больше помощи</b> — людям спокойнее переводить, когда видно, что историю проверили</li>
     </ul>
-    <p class="vbox-how">Модератор вручную смотрит историю, подтверждения и что карта твоя — в течение суток. <b>Не пройдёт — вернём деньги.</b></p>
-    <button class="btn" id="verifyBtn" type="button">Пройти проверку за ${rub(verifyPrice)} ₽</button>
-    <p class="vbox-err" role="alert"></p>
-    ${d.proofs ? '' : '<p class="vbox-tip">Совет: сначала приложи подтверждения (договор, выписку, скриншот долга) — так проверка пройдёт быстрее.</p>'}
+    <button class="btn ghost" id="verifyOpen" type="button">Пройти проверку</button>
+    <div class="vform" id="vform" hidden>
+      <p class="vbox-step"><b>1. Приложи данные для модератора</b> — их видит только модератор, после решения они удаляются:</p>
+      <ul class="vbox-need">
+        <li>документ о долге: договор, выписка, требование, скриншот из приложения банка или МФО с суммой;</li>
+        <li>что карта твоя: скриншот из приложения банка, где видны имя и последние цифры карты;</li>
+        <li>если долг не на тебя — чем подтверждается история.</li>
+      </ul>
+      <p class="vbox-tip">Серию и номер паспорта и другие лишние данные закрой перед загрузкой. Картинки или PDF, до ${6} файлов.</p>
+      <div class="vdocs" id="vdocs"></div>
+      <label class="btn ghost vdoc-add" id="vdocAdd"><input type="file" id="vdocIn" accept="image/*,application/pdf" hidden>+ Добавить файл</label>
+      <textarea class="field vcomment" id="vcomment" maxlength="1000" rows="3" placeholder="Пояснение для модератора (необязательно): кому должен, за что, что приложено"></textarea>
+      <p class="vbox-step"><b>2. Оплати проверку</b></p>
+      <p class="vbox-how">Модератор вручную смотрит историю, данные и карту — в течение суток. <b>Если проверка не пройдена, деньги не возвращаются</b>: работа уже сделана. Причину покажем здесь — можно исправить и заказать снова.</p>
+      <button class="btn" id="verifyBtn" type="button" disabled>Оплатить проверку ${rub(verifyPrice)} ₽</button>
+      <p class="vbox-err" role="alert"></p>
+    </div>
   </div>`;
 }
 function wireVerify(d) {
   const btn = $('#verifyBtn');
   if (!btn) return;
+  let docs = d.vdocs || [];
+  const paint = () => {
+    $('#vdocs').innerHTML = docs.map((v, i) => `<span class="vdoc">${v.mime === 'application/pdf' ? 'PDF' : 'Фото'} ${i + 1}<button type="button" data-id="${v.id}" aria-label="Удалить файл">×</button></span>`).join('');
+    $('#vdocs').querySelectorAll('button').forEach((b) => b.onclick = async () => {
+      try { docs = (await api(`/vdocs/${b.dataset.id}/delete`, {})).vdocs; paint(); } catch (e) { toast(e.message); }
+    });
+    btn.disabled = !docs.length;
+    $('#vdocAdd').hidden = docs.length >= 6;
+  };
+  paint();
+  $('#verifyOpen').onclick = () => { $('#vform').hidden = false; $('#verifyOpen').hidden = true; };
+  if (docs.length || d.verify_state === 'rejected') $('#verifyOpen').onclick();
+  $('#vdocIn').onchange = async (e) => {
+    const f = e.target.files[0]; e.target.value = '';
+    if (!f) return;
+    $('#vdocAdd').classList.add('busy'); $('.vbox-err').textContent = '';
+    try {
+      const blob = f.type === 'application/pdf' ? f : await reencode(f);
+      docs = (await api(`/debts/${d.id}/vdocs`, { file: await readUrl(blob) })).vdocs; paint();
+    } catch (err) { $('.vbox-err').textContent = err.message; }
+    $('#vdocAdd').classList.remove('busy');
+  };
   btn.onclick = async () => {
     btn.disabled = true; $('.vbox-err').textContent = '';
-    try { location.href = (await api(`/debts/${d.id}/verify`, {})).url; }
+    try { location.href = (await api(`/debts/${d.id}/verify`, { comment: $('#vcomment').value })).url; }
     catch (e) { $('.vbox-err').textContent = e.message; btn.disabled = false; }
   };
 }

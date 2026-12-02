@@ -447,10 +447,21 @@ function startSession(req, res, userId) {
 
 // ---------- Платная проверка долга администрацией (эквайринг Т-Банка) ----------
 // Автор платит — модератор проверяет историю, подтверждения и карту. Проверенный долг получает
-// галочку «Проверено» и стоит выше непроверенных в списке. Не прошёл проверку — деньги возвращаются автоматически.
+// галочку «Проверено» и стоит выше непроверенных в списке. Отказ — без возврата денег (работа модератора уже сделана).
+// Перед оплатой автор прикладывает данные для модератора — их видят только автор и админ, после решения они удаляются.
 try { db.exec('ALTER TABLE debts ADD COLUMN verified_at INTEGER'); } catch {}   // когда проверен; NULL — не проверен
 try { db.exec('ALTER TABLE debts ADD COLUMN verify_state TEXT'); } catch {}     // pending — оплачен и ждёт модератора · rejected — отклонён
 try { db.exec('ALTER TABLE debts ADD COLUMN verify_note TEXT'); } catch {}      // причина отказа — видит только автор
+try { db.exec('ALTER TABLE debts ADD COLUMN verify_comment TEXT'); } catch {}   // пояснение автора для модератора
+db.exec(`CREATE TABLE IF NOT EXISTS vdocs (       -- данные для проверки: видят только автор и админ, удаляются после решения
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  debt_id INTEGER NOT NULL,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+)`);
+const MAX_VDOC = 3 * 1024 * 1024, MAX_VDOCS = 6, VDOC_MIME = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+const vdocIds = (debtId) => db.prepare('SELECT id, mime FROM vdocs WHERE debt_id = ? ORDER BY id').all(debtId);
 db.exec(`CREATE TABLE IF NOT EXISTS promos (      -- платежи за проверку
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   order_id TEXT NOT NULL UNIQUE,
@@ -649,7 +660,7 @@ async function api(req, res, url) {
 
   let raw = Buffer.alloc(0);
   if (req.method === 'POST') {
-    try { raw = await readRaw(req, /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/proofs$/.test(url.pathname) ? Math.ceil(MAX_PROOF * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
+    try { raw = await readRaw(req, /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/proofs$/.test(url.pathname) ? Math.ceil(MAX_PROOF * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/vdocs$/.test(url.pathname) ? Math.ceil(MAX_VDOC * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
   }
 
   // Уведомления Т-Банка о статусе платежа (HTTP-вебхук): проверяем подпись, отвечаем «OK»
@@ -833,7 +844,7 @@ async function api(req, res, url) {
   let m;
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})$/))) {
     const d = visibleDebt(Number(m[1]), user);
-    if (d && user && d.user_id === user.id) d.verify_note = db.prepare('SELECT verify_note FROM debts WHERE id = ?').get(d.id).verify_note;
+    if (d && user && d.user_id === user.id) Object.assign(d, db.prepare('SELECT verify_note FROM debts WHERE id = ?').get(d.id), { vdocs: vdocIds(d.id) });
     return d ? send(res, 200, { debt: d }) : send(res, 404, { error: 'Нет такого долга' });
   }
 
@@ -934,6 +945,7 @@ async function api(req, res, url) {
       db.prepare('UPDATE fees SET used_by_debt = NULL WHERE used_by_debt = ?').run(d.id);
       db.prepare('DELETE FROM reports WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM proofs WHERE debt_id = ?').run(d.id);
+      db.prepare('DELETE FROM vdocs WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM invoices WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM debts WHERE id = ?').run(d.id);
       return { s: 200, d };
@@ -953,6 +965,8 @@ async function api(req, res, url) {
     if (d.verified_at) return send(res, 400, { error: 'Долг уже проверен' });
     if (d.verify_state === 'pending') return send(res, 400, { error: 'Долг уже на проверке' });
     if (d.hidden || !d.card || d.paid >= d.amount) return send(res, 400, { error: 'Проверить можно открытый долг с картой' });
+    if (!vdocIds(d.id).length) return send(res, 400, { error: 'Сначала приложи данные для проверки' });
+    db.prepare('UPDATE debts SET verify_comment = ? WHERE id = ?').run(cleanText(body.comment, 1000) || null, d.id);
     const email = db.prepare('SELECT email FROM users WHERE id = ?').get(user.id)?.email;
     const amount = VERIFY_PRICE * 100;
     const orderId = `v${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
@@ -971,6 +985,43 @@ async function api(req, res, url) {
     }
     db.prepare('UPDATE promos SET payment_id = ? WHERE order_id = ?').run(String(r.PaymentId), orderId);
     return send(res, 200, { url: r.PaymentURL });
+  }
+
+  // Данные для проверки: загрузить / удалить (автор, пока долг не на проверке), посмотреть (автор и админ)
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/vdocs$/))) {
+    if (!user) return needAuth();
+    if (limited(`vdoc:${user.id}`, 30, 36e5)) return tooMany(res);
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
+    if (d.verify_state === 'pending' || d.verified_at) return send(res, 400, { error: 'Долг уже на проверке или проверен' });
+    const buf = typeof body.file === 'string' ? Buffer.from(body.file.replace(/^data:[^,]*,/, ''), 'base64') : null;
+    if (!buf || buf.length < 100) return send(res, 400, { error: 'Прикрепи файл' });
+    if (buf.length > MAX_VDOC) return send(res, 400, { error: 'Файл больше 3 МБ' });
+    const mime = buf.subarray(0, 5).toString('latin1') === '%PDF-' ? 'application/pdf' : imageKind(buf);
+    if (!VDOC_MIME.includes(mime)) return send(res, 400, { error: 'Нужна картинка или PDF' });
+    const ok = tx(() => {
+      if (vdocIds(d.id).length >= MAX_VDOCS) return false;
+      db.prepare('INSERT INTO vdocs (debt_id, mime, data, created_at) VALUES (?, ?, ?, ?)').run(d.id, mime, buf, Date.now());
+      return true;
+    });
+    if (!ok) return send(res, 400, { error: `Не больше ${MAX_VDOCS} файлов` });
+    return send(res, 200, { vdocs: vdocIds(d.id) });
+  }
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/vdocs\/(\d{1,12})\/delete$/))) {
+    if (!user) return needAuth();
+    const v = db.prepare('SELECT v.id, v.debt_id, d.user_id, d.verify_state FROM vdocs v JOIN debts d ON d.id = v.debt_id WHERE v.id = ?').get(Number(m[1]));
+    if (!v || v.user_id !== user.id) return send(res, 404, { error: 'Не найдено' });
+    if (v.verify_state === 'pending') return send(res, 400, { error: 'Долг на проверке — файлы уже у модератора' });
+    db.prepare('DELETE FROM vdocs WHERE id = ?').run(v.id);
+    return send(res, 200, { vdocs: vdocIds(v.debt_id) });
+  }
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/vdocs\/(\d{1,12})$/))) {
+    const v = user && db.prepare('SELECT v.*, d.user_id FROM vdocs v JOIN debts d ON d.id = v.debt_id WHERE v.id = ?').get(Number(m[1]));
+    if (!v || !VDOC_MIME.includes(v.mime) || (v.user_id !== user.id && !isAdmin(user))) return send(res, 404, { error: 'Не найдено' });
+    res.writeHead(200, { 'Content-Type': v.mime, 'Content-Length': v.data.length, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, no-store',
+      'Content-Security-Policy': "sandbox; default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin',
+      ...(v.mime === 'application/pdf' ? { 'Content-Disposition': `attachment; filename="debt-${v.debt_id}-${v.id}.pdf"` } : {}) });
+    return res.end(v.data);
   }
 
   // Все долги списком: сортировка по сумме, собранному, свежести; открытые или закрытые
@@ -1157,8 +1208,9 @@ async function api(req, res, url) {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
     const rows = db.prepare(`SELECT d.id, d.title, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.hidden, u.name AS author,
         (SELECT COUNT(*) FROM proofs pr WHERE pr.debt_id = d.id) AS proofs,
-        (SELECT MAX(paid_at) FROM promos p WHERE p.debt_id = d.id AND p.status = 'confirmed') AS paid_at
+        (SELECT MAX(paid_at) FROM promos p WHERE p.debt_id = d.id AND p.status = 'confirmed') AS paid_at, d.verify_comment AS comment
       FROM debts d JOIN users u ON u.id = d.user_id WHERE d.verify_state = 'pending' ORDER BY paid_at LIMIT 200`).all();
+    for (const r of rows) r.vdocs = vdocIds(r.id);
     return send(res, 200, { rows, now: Date.now() });
   }
   if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/admin\/verify\/(\d{1,12})$/))) {
@@ -1166,23 +1218,19 @@ async function api(req, res, url) {
     const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
     if (!d) return send(res, 404, { error: 'Нет такого долга' });
     if (body.ok) {
-      db.prepare('UPDATE debts SET verified_at = ?, verify_state = NULL, verify_note = NULL WHERE id = ?').run(Date.now(), d.id);
+      db.prepare('UPDATE debts SET verified_at = ?, verify_state = NULL, verify_note = NULL, verify_comment = NULL WHERE id = ?').run(Date.now(), d.id);
+      db.prepare('DELETE FROM vdocs WHERE debt_id = ?').run(d.id); // данные больше не нужны
       notify(`✅ <b>Долг №${d.id} проверен</b> · админ ${uid(user.id)}\n${PUBLIC_URL}/d/${d.id}`);
       push.notifyUser(d.user_id, { title: 'Долг проверен ✓', body: 'Теперь у него галочка «Проверено» и он выше в списке', url: `/d/${d.id}`, tag: `verified-${d.id}` });
       return send(res, 200, { ok: true });
     }
     const note = cleanText(body.note, 300);
     if (!note) return send(res, 400, { error: 'Напиши автору, что не так' });
-    db.prepare("UPDATE debts SET verified_at = NULL, verify_state = 'rejected', verify_note = ? WHERE id = ?").run(note, d.id);
-    // Возвращаем деньги за проверку
-    let refunded = 0;
-    for (const p of db.prepare("SELECT * FROM promos WHERE debt_id = ? AND status = 'confirmed' AND kind = 'verify'").all(d.id)) {
-      const r = await tbank('Cancel', { PaymentId: p.payment_id });
-      if (r?.Success) { db.prepare("UPDATE promos SET status = 'refunded', bank_status = ? WHERE id = ?").run(String(r.Status), p.id); refunded += p.amount; }
-      else console.error('tbank cancel', p.id, r?.ErrorCode, r?.Message);
-    }
-    notify(`❌ <b>Долг №${d.id} не прошёл проверку</b> · админ ${uid(user.id)}${refunded ? ` · возврат ${refunded / 100} ₽` : ' · <b>вернуть деньги вручную в кабинете Т-Банка</b>'}\n${PUBLIC_URL}/d/${d.id}`);
-    return send(res, 200, { ok: true, refunded: refunded / 100 });
+    db.prepare("UPDATE debts SET verified_at = NULL, verify_state = 'rejected', verify_note = ?, verify_comment = NULL WHERE id = ?").run(note, d.id);
+    db.prepare('DELETE FROM vdocs WHERE debt_id = ?').run(d.id);
+    notify(`❌ <b>Долг №${d.id} не прошёл проверку</b> · админ ${uid(user.id)}\n${PUBLIC_URL}/d/${d.id}`);
+    push.notifyUser(d.user_id, { title: 'Проверка не пройдена', body: note.slice(0, 120), url: `/d/${d.id}`, tag: `verified-${d.id}` });
+    return send(res, 200, { ok: true });
   }
 
   // Админка: первая помощь — временно 100% на один долг
@@ -1268,6 +1316,7 @@ async function api(req, res, url) {
       db.prepare('UPDATE users SET name = ?, email = ?, pass = ?, deleted_at = ? WHERE id = ?')
         .run('Удалённый пользователь', `deleted-${user.id}@deleted.invalid`, hashPassword(crypto.randomUUID()), Date.now(), user.id);
       for (const t of ['sessions', 'push_subs', 'guest_links']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
+      db.prepare('DELETE FROM vdocs WHERE debt_id IN (SELECT id FROM debts WHERE user_id = ?)').run(user.id); // данные для проверки — личные
       return { ok: true, n: debts.length };
     });
     if (r.error) return send(res, 400, { error: r.error });

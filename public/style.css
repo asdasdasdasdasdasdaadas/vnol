@@ -557,6 +557,17 @@ body.on-debt main { padding-bottom: 34px; }
 .vbox-list li::before { content: "✓"; position: absolute; left: 4px; color: #1fa35b; font-weight: 600; }
 .vbox-list b { color: var(--ink, #141512); font-weight: 600; }
 .vbox .btn { margin-top: 14px; width: 100%; }
+.vbox .vdoc-add { margin-top: 8px; }
+.vbox-step { color: var(--ink, #141512) !important; margin-top: 14px !important; }
+.vbox-need { margin: 6px 0 0 18px; padding: 0; font-size: 13px; color: var(--muted); line-height: 1.45; }
+.vdocs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.vdocs:empty { display: none; }
+.vdoc { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px 4px 12px; border-radius: 999px; background: #eef8f2; font-size: 13px; }
+.vdoc button { border: 0; background: none; font-size: 16px; line-height: 1; cursor: pointer; color: var(--muted); padding: 0 4px; }
+.vcomment { width: 100%; margin-top: 10px; resize: vertical; height: auto; min-height: 76px; }
+.vdoc-add.busy { opacity: .5; pointer-events: none; }
+.adm-vcom { margin: 6px 0 0; font-size: 13px; white-space: pre-wrap; }
+.adm-vdocs { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 13px; }
 .vbox-err { color: #c0392b !important; min-height: 0; }
 .vbox-rej { color: #b5481c !important; }
 .vbox-tip { font-size: 13px !important; }
