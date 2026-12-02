@@ -853,7 +853,6 @@ async function api(req, res, url) {
       const p = await anore('POST', '/payments', {
         amount,
         currency: 'RUB',
-        description: `Помощь долгу №${d.id} · в ноль.`,
         orderId: `inv_${invId}`,
         ...(ANORE.shopId ? { shopId: ANORE.shopId } : {}),
         successurl: `${PUBLIC_URL}/paid/${invId}`,
