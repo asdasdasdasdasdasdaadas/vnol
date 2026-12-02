@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { legalPage, operator, CONSENT_VERSION } = require('./legal');
 const { createPush } = require('./push');
+const { checkReceipt } = require('./receipt');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
@@ -42,6 +43,11 @@ const ENTRY_DEBT_ID = Number(process.env.ENTRY_DEBT_ID) || 1; // первая п
 const ENTRY_RANDOM_SHARE = Math.min(1, Math.max(0, Number(process.env.ENTRY_RANDOM_SHARE ?? 0.5)));
 const POST_FEE = 100;          // минимальная помощь чужому долгу, которая даёт право выложить свой, ₽
 const MIN_PAY = 10;            // минимальный платёж, ₽
+// Оплата: переводом на карту автора + PDF-чек (проверяется автоматически).
+// Старая оплата через Anore и вывод на карту — только если LEGACY_PAY=1 (для тестов).
+const LEGACY_PAY = process.env.LEGACY_PAY === '1';
+const RECEIPT_MAX_DAYS = Number(process.env.RECEIPT_MAX_DAYS) || 3; // чеки старше — не принимаем
+const MAX_RECEIPT = 3 * 1024 * 1024; // размер PDF
 const MAX_DEBT = 10_000_000;   // максимальная сумма долга, ₽
 const MAX_OPEN_DEBTS = 1;      // у одного аккаунта — один открытый долг
 const REPORTS_TO_HIDE = Number(process.env.REPORTS_TO_HIDE) || 5; // столько разных жалоб — и долг скрыт до проверки
@@ -236,6 +242,26 @@ const SITE_TITLE = 'в ноль.';
 const push = createPush({ db, kvGet, kvSet,
   subject: process.env.OPERATOR_EMAIL ? `mailto:${process.env.OPERATOR_EMAIL.trim()}` : (IS_HTTPS ? PUBLIC_URL : 'mailto:admin@vnol.org') });
 try { db.exec('ALTER TABLE debts ADD COLUMN unlock_notified INTEGER NOT NULL DEFAULT 0'); } catch {}
+try { db.exec('ALTER TABLE debts ADD COLUMN card TEXT'); } catch {} // карта автора для переводов (показывается всем)
+// Один раз: напомнить авторам открытых долгов без карты, что её нужно указать
+setTimeout(() => {
+  if (LEGACY_PAY || kvGet('card_push_sent')) return;
+  kvSet('card_push_sent', String(Date.now()));
+  for (const d of db.prepare('SELECT id, user_id FROM debts WHERE card IS NULL AND paid < amount AND hidden = 0').all()) {
+    push.notifyUser(d.user_id, { title: 'Укажи карту для переводов', body: 'Теперь помощь приходит прямо на твою карту. Без неё твой долг не получит переводов', url: `/d/${d.id}`, tag: `card-${d.id}` });
+  }
+}, 8000).unref();
+db.exec(`CREATE TABLE IF NOT EXISTS receipts (      -- принятые чеки: чтобы один чек нельзя было засчитать дважды
+  id INTEGER PRIMARY KEY,
+  debt_id INTEGER NOT NULL,
+  invoice_id INTEGER,
+  sha TEXT NOT NULL UNIQUE,                         -- sha256 файла
+  op_key TEXT UNIQUE,                               -- последние 4 цифры карты + номер операции из чека
+  fingerprint TEXT NOT NULL UNIQUE,                 -- карта + сумма + дата/время из чека
+  amount INTEGER NOT NULL,
+  paid_at INTEGER,
+  created_at INTEGER NOT NULL
+)`);
 const rubPush = (n) => Math.round(n).toLocaleString('ru-RU').replace(/[\s,]/g, ' ');
 function statsText() {
   const day = Date.now() - 864e5;
@@ -481,12 +507,12 @@ function send(res, status, data, extra = {}) {
 const tooMany = (res) => send(res, 429, { error: 'Слишком часто. Подожди немного' }, { 'Retry-After': '60' });
 
 const MAX_BODY = 16 * 1024;
-function readRaw(req) {
+function readRaw(req, max = MAX_BODY) {
   return new Promise((resolve, reject) => {
     const chunks = []; let size = 0;
     req.on('data', (c) => {
       size += c.length;
-      if (size > MAX_BODY) { req.pause(); reject(Object.assign(new Error('too large'), { status: 413 })); return; }
+      if (size > max) { req.pause(); reject(Object.assign(new Error('too large'), { status: 413 })); return; }
       chunks.push(c);
     });
     req.on('end', () => resolve(Buffer.concat(chunks)));
@@ -513,20 +539,23 @@ const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u0008\u000B\u000
 const toInt = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.floor(n) : NaN; };
 
 const DEBT_SELECT = `
-  SELECT d.id, d.title, d.story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.user_id, d.hidden,
+  SELECT d.id, d.title, d.story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.user_id, d.hidden, d.card,
          u.name AS author,
          (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers
   FROM debts d JOIN users u ON u.id = d.user_id`;
 const OPEN = 'd.paid < d.amount AND d.hidden = 0'; // открытые и не скрытые — их видят все
+const FEED = LEGACY_PAY ? '' : ' AND d.card IS NOT NULL'; // в ленте сначала долги, которым можно перевести
 const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? AND used_by_debt IS NULL LIMIT 1').get(userId);
 // Если помогать некому (все чужие долги закрыты) — публикация бесплатна
-const nobodyToHelp = (userId) => !db.prepare('SELECT 1 FROM debts WHERE paid < amount AND hidden = 0 AND user_id != ? LIMIT 1').get(userId);
+// Помочь можно только долгу, у которого автор указал карту
+const PAYABLE = LEGACY_PAY ? '' : ' AND card IS NOT NULL';
+const nobodyToHelp = (userId) => !db.prepare(`SELECT 1 FROM debts WHERE paid < amount AND hidden = 0 AND user_id != ?${PAYABLE} LIMIT 1`).get(userId);
 const publicDebt = (id) => db.prepare(`${DEBT_SELECT} WHERE d.id = ?`).get(id);
 // Долг, которому идёт первая помощь (дающая право выложить свой). Если он закрыт или свой — подходит любой.
 // Долг для «первой помощи» (она даёт право выложить свой). Половине людей показываем долг №ENTRY_DEBT_ID,
 // половине — случайный открытый чужой долг. Выбор запоминаем за человеком, пока он не заработает право
 // (или пока этот долг не закроется), — засчитывается помощь именно показанному долгу.
-const ENTRY_OK = `paid < amount AND hidden = 0 AND user_id != ? AND user_id NOT IN (SELECT user_id FROM guest_links WHERE gid = ?)`;
+const ENTRY_OK = `paid < amount AND hidden = 0${PAYABLE} AND user_id != ? AND user_id NOT IN (SELECT user_id FROM guest_links WHERE gid = ?)`;
 function entryDebt(userId, gid) {
   const key = userId ? `u:${userId}` : gid ? `g:${gid}` : null;
   const args = [userId || 0, gid || ''];
@@ -601,6 +630,20 @@ function notifyUnlocks() {
 }
 setInterval(notifyUnlocks, 10 * 60e3).unref();
 setTimeout(notifyUnlocks, 5000).unref();
+// Счёт на помощь долгу. Помощь от POST_FEE ₽ (или закрытие долга целиком) даёт право выложить свой долг один раз —
+// но только если это долг, который сайт предложил для первой помощи (пока он открыт)
+function newInvoice(user, guestId, d, amount, wish) {
+  const left = d.amount - d.paid;
+  const entry = entryDebt(user ? user.id : 0, user ? null : guestId);
+  const earnPost = !entry || entry.id === d.id ? (amount >= left ? 2 : 1) : 0; // любая сумма копится
+  return Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, wish, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    .run(user ? user.id : null, guestId, d.id, amount, earnPost, wish || null, Date.now()).lastInsertRowid);
+}
+// Номер карты: 16–19 цифр и верная контрольная сумма
+function cleanCard(v) {
+  const c = String(v ?? '').replace(/[\s-]/g, '');
+  return /^\d{16,19}$/.test(c) && luhn(c) ? c : null;
+}
 function luhn(num) {
   let sum = 0;
   for (let i = 0; i < num.length; i++) {
@@ -633,7 +676,7 @@ async function api(req, res, url) {
 
   let raw = Buffer.alloc(0);
   if (req.method === 'POST') {
-    try { raw = await readRaw(req); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
+    try { raw = await readRaw(req, /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
   }
 
   // Вебхук Anore (необязателен — есть фоновая сверка, но с ним оплата засчитывается мгновенно)
@@ -725,7 +768,7 @@ async function api(req, res, url) {
   }
 
   if (route === 'GET /api/me') {
-    const cfg = { fee: POST_FEE, minPay: MIN_PAY };
+    const cfg = { fee: POST_FEE, minPay: MIN_PAY, legacyPay: LEGACY_PAY };
     if (!user) {
       let gid = guestIdOf(req);
       if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); } // чтобы выбранный долг не менялся
@@ -749,17 +792,20 @@ async function api(req, res, url) {
     if (!(amount >= 100 && amount <= MAX_DEBT)) return send(res, 400, { error: 'Сумма от 100 ₽ до 10 млн ₽' });
     if (body.consentPublic !== true) return send(res, 400, { error: 'Нужно согласие на публикацию данных о долге' });
     if (body.truth !== true) return send(res, 400, { error: 'Подтверди, что тебе есть 18 и история правдива' });
+    const card = cleanCard(body.card);
+    if (!LEGACY_PAY && !card) return send(res, 400, { error: 'Проверь номер карты — на неё будут приходить переводы' });
+    if (!LEGACY_PAY && body.cardPublic !== true) return send(res, 400, { error: 'Нужно согласие показывать номер карты на странице долга' });
     const id = tx(() => {
       if (db.prepare('SELECT COUNT(*) AS c FROM debts WHERE user_id = ? AND paid < amount').get(user.id).c >= MAX_OPEN_DEBTS) return -1;
       const fee = unusedFee(user.id);
       if (!fee && !nobodyToHelp(user.id)) return null;
-      const r = db.prepare('INSERT INTO debts (user_id, title, story, amount, created_at) VALUES (?, ?, ?, ?, ?)').run(user.id, title, story, amount, Date.now());
+      const r = db.prepare('INSERT INTO debts (user_id, title, story, amount, card, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(user.id, title, story, amount, card, Date.now());
       if (fee) db.prepare('UPDATE fees SET used_by_debt = ? WHERE id = ? AND used_by_debt IS NULL').run(r.lastInsertRowid, fee.id);
       return Number(r.lastInsertRowid);
     });
     if (id === -1) return send(res, 400, { error: 'У тебя уже есть открытый долг. Новый можно выложить, когда этот закроется (или удали его, пока нет пополнений)' });
     if (!id) return send(res, 402, { error: `Сначала помоги долгу №${entryDebt(user.id)?.id || ''} от ${POST_FEE} ₽`.replace('№ ', '') });
-    logConsent(req, user.id, ['public', 'truth'], id);
+    logConsent(req, user.id, card ? ['public', 'truth', 'card_public'] : ['public', 'truth'], id);
     notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${uid(user.id)}\n${PUBLIC_URL}/d/${id}`);
     return send(res, 200, { id });
   }
@@ -768,7 +814,9 @@ async function api(req, res, url) {
   if (route === 'GET /api/debts/next') {
     const after = toInt(url.searchParams.get('after')) || 0;
     const uid = user ? user.id : 0;
-    const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id > ? ORDER BY d.id LIMIT 1`).get(uid, after)
+    const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN}${FEED} AND d.user_id != ? AND d.id > ? ORDER BY d.id LIMIT 1`).get(uid, after)
+      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN}${FEED} AND d.user_id != ? ORDER BY d.id LIMIT 1`).get(uid)
+      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id > ? ORDER BY d.id LIMIT 1`).get(uid, after)
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? ORDER BY d.id LIMIT 1`).get(uid)
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY d.id LIMIT 1`).get(); // чужих нет — покажем хотя бы свой
     return send(res, 200, { debt: d || null });
@@ -777,7 +825,8 @@ async function api(req, res, url) {
   if (route === 'GET /api/debts/random') {
     const exclude = toInt(url.searchParams.get('exclude')) || 0;
     const uid = user ? user.id : 0;
-    const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id != ? ORDER BY RANDOM() LIMIT 1`).get(uid, exclude)
+    const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN}${FEED} AND d.user_id != ? AND d.id != ? ORDER BY RANDOM() LIMIT 1`).get(uid, exclude)
+      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id != ? ORDER BY RANDOM() LIMIT 1`).get(uid, exclude)
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? ORDER BY RANDOM() LIMIT 1`).get(uid)
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY RANDOM() LIMIT 1`).get();
     return send(res, 200, { debt: d || null });
@@ -811,8 +860,9 @@ async function api(req, res, url) {
     return d ? send(res, 200, { debt: d }) : send(res, 404, { error: 'Нет такого долга' });
   }
 
-  // Помочь долгу — можно и без аккаунта
+  // Помочь долгу — можно и без аккаунта. Сейчас — переводом на карту и чеком (см. /receipt ниже).
   if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/pay$/))) {
+    if (!LEGACY_PAY) return send(res, 410, { error: 'Помощь теперь — переводом на карту автора с чеком' });
     if (limited(`pay:${ip}`, 10, 60e3) || (user && limited(`pay:u${user.id}`, 10, 60e3))) return tooMany(res);
     let guestId = null;
     if (!user) {
@@ -837,12 +887,7 @@ async function api(req, res, url) {
     const amount = Math.min(asked, left);
     const w = cleanWish(body.wish);
     if (w.error) return send(res, 400, { error: w.error });
-    // Помощь от POST_FEE ₽ (или закрытие долга целиком) даёт право выложить свой долг один раз
-    // …но только если это долг №ENTRY_DEBT_ID (пока он открыт)
-    const entry = entryDebt(user ? user.id : 0, user ? null : guestId);
-    const earnPost = !entry || entry.id === d.id ? (amount === left ? 2 : 1) : 0; // любая сумма копится
-    const invId = Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, wish, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(user ? user.id : null, guestId, d.id, amount, earnPost, w.wish, Date.now()).lastInsertRowid);
+    const invId = newInvoice(user, guestId, d, amount, w.wish);
 
     if (!ANORE.key) { // демо-режим
       settleInvoice(invId);
@@ -869,6 +914,69 @@ async function api(req, res, url) {
       db.prepare("UPDATE invoices SET status = 'failed' WHERE id = ?").run(invId);
       return send(res, 502, { error: 'Платёжка сейчас недоступна, попробуй позже' });
     }
+  }
+
+  // Чек о переводе на карту автора (PDF). Проверяется сразу; прошёл — помощь засчитана.
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/receipt$/))) {
+    if (limited(`rc:${ip}`, 20, 36e5) || (user && limited(`rc:u${user.id}`, 20, 36e5))) return tooMany(res);
+    let guestId = null;
+    if (!user) {
+      guestId = guestIdOf(req);
+      if (!guestId) { guestId = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', guestId, 365 * 86400)); }
+    }
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.hidden) return send(res, 404, { error: 'Нет такого долга' });
+    if ((user && d.user_id === user.id) || (!user && db.prepare('SELECT 1 FROM guest_links WHERE gid = ? AND user_id = ?').get(guestId, d.user_id))) {
+      return send(res, 400, { error: 'Свой долг пополнить нельзя' });
+    }
+    if (!d.card) return send(res, 400, { error: 'Автор ещё не указал карту для переводов' });
+    const left = d.amount - d.paid;
+    if (left <= 0) return send(res, 400, { error: 'Этот долг уже в ноль' });
+    const w = cleanWish(body.wish);
+    if (w.error) return send(res, 400, { error: w.error });
+    const pdf = typeof body.pdf === 'string' ? Buffer.from(body.pdf.replace(/^data:[^,]*,/, ''), 'base64') : null;
+    if (!pdf || pdf.length < 100) return send(res, 400, { error: 'Прикрепи PDF-чек перевода' });
+    if (pdf.length > MAX_RECEIPT) return send(res, 400, { error: 'Файл больше 3 МБ — это точно чек?' });
+    const sha = crypto.createHash('sha256').update(pdf).digest('hex');
+    if (db.prepare('SELECT 1 FROM receipts WHERE sha = ?').get(sha)) return send(res, 409, { error: 'Этот чек уже засчитан' });
+    const last4 = d.card.slice(-4);
+    const r = checkReceipt(pdf, { last4, notBefore: d.created_at, maxDays: RECEIPT_MAX_DAYS });
+    if (r.error) {
+      notify(`🧾 <b>Чек не принят</b> · долг №${d.id}\n${tgEsc(r.error)}`);
+      return send(res, 400, { error: r.error });
+    }
+    if (r.amount < MIN_PAY) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
+    const opKey = r.opId ? `${last4}|${r.opId}` : null;
+    const amount = Math.min(r.amount, left);
+    const invId = tx(() => {
+      if (db.prepare('SELECT 1 FROM receipts WHERE sha = ? OR fingerprint = ? OR (op_key IS NOT NULL AND op_key = ?)').get(sha, r.fingerprint, opKey)) return null;
+      const id = newInvoice(user, guestId, d, amount, w.wish);
+      db.prepare('INSERT INTO receipts (debt_id, invoice_id, sha, op_key, fingerprint, amount, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(d.id, id, sha, opKey, r.fingerprint, r.amount, r.at, Date.now());
+      return id;
+    });
+    if (!invId) return send(res, 409, { error: 'Этот перевод уже засчитан' });
+    settleInvoice(invId);
+    const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
+    return send(res, 200, { debt: publicDebt(d.id), paid: amount, receiptAmount: r.amount, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
+  }
+
+  // Карта для переводов: указать / сменить (только автор, с паролем)
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/card$/))) {
+    if (!user) return needAuth();
+    if (limited(`card:${user.id}`, 10, 36e5)) return tooMany(res);
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
+    const u = db.prepare('SELECT pass FROM users WHERE id = ?').get(user.id);
+    const pw = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
+    if (!checkPassword(pw, u.pass)) return send(res, 403, { error: 'Неверный пароль' });
+    const card = cleanCard(body.card);
+    if (!card) return send(res, 400, { error: 'Проверь номер карты' });
+    if (body.cardPublic !== true) return send(res, 400, { error: 'Нужно согласие показывать номер карты на странице долга' });
+    db.prepare('UPDATE debts SET card = ? WHERE id = ?').run(card, d.id);
+    logConsent(req, user.id, ['card_public'], d.id);
+    notify(`💳 <b>Карта для переводов ${d.card ? 'изменена' : 'указана'}</b> · долг №${d.id} · ${uid(user.id)}`);
+    return send(res, 200, { debt: publicDebt(d.id) });
   }
 
   // Удалить свой долг — только пока по нему нет ни одного пополнения. Право на публикацию возвращается.
@@ -909,6 +1017,7 @@ async function api(req, res, url) {
     if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
     const u = db.prepare('SELECT pass FROM users WHERE id = ?').get(user.id);
     const pw = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
+    if (!LEGACY_PAY) return send(res, 410, { error: 'Вывода больше нет — переводы приходят прямо на карту автора' });
     if (!PAYOUTS_ON) return send(res, 503, { error: 'Вывод на карту скоро заработает — деньги закреплены за твоим долгом' });
     if (!checkPassword(pw, u.pass)) return send(res, 403, { error: 'Неверный пароль' });
     if (d.hidden) return send(res, 403, { error: 'Долг скрыт до проверки — вывод пока недоступен. Напиши в поддержку' });

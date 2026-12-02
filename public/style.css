@@ -161,9 +161,9 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px; flex-wr
 .helpnote-guest { margin-top: 10px; color: var(--muted); font-size: 13px; }
 
 /* Окно входа */
-dialog#auth, dialog#wd, dialog#rep, dialog#delAcc { margin: auto; border: 0; padding: 0; background: var(--card); color: var(--ink); border-radius: 28px; width: min(440px, calc(100% - 32px)); box-shadow: 0 30px 80px -20px rgba(0,0,0,.35); }
-dialog#auth::backdrop, dialog#wd::backdrop, dialog#rep::backdrop, dialog#delAcc::backdrop { background: rgba(14,15,13,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-dialog#auth[open], dialog#wd[open], dialog#rep[open], dialog#delAcc[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
+dialog#auth, dialog#wd, dialog#rep, dialog#delAcc, dialog#xfer, dialog#cardDlg { margin: auto; border: 0; padding: 0; background: var(--card); color: var(--ink); border-radius: 28px; width: min(440px, calc(100% - 32px)); box-shadow: 0 30px 80px -20px rgba(0,0,0,.35); }
+dialog#auth::backdrop, dialog#wd::backdrop, dialog#rep::backdrop, dialog#delAcc::backdrop, dialog#xfer::backdrop, dialog#cardDlg::backdrop { background: rgba(14,15,13,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+dialog#auth[open], dialog#wd[open], dialog#rep[open], dialog#delAcc[open], dialog#xfer[open], dialog#cardDlg[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .auth-in { padding: 28px clamp(20px, 5vw, 32px) 28px; position: relative; }
 .auth-close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--bg); cursor: pointer; font-size: 18px; color: var(--muted); }
 .auth-close:hover { color: var(--ink); }
@@ -362,3 +362,23 @@ body.on-debt main { padding-bottom: 34px; }
 @keyframes pulse { from { transform: scale(1); opacity: .7; } to { transform: scale(3.2); opacity: 0; } }
 @keyframes bump { 0% { transform: translateY(-6px); opacity: 0; } 100% { transform: none; opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .online i::after, .online b.bump { animation: none; } }
+
+/* Перевод на карту + чек */
+.xfer-steps { list-style: none; display: grid; gap: 18px; margin: 14px 0 6px; font-size: 15px; line-height: 1.5; color: var(--soft); }
+.xfer-steps li { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 12px; }
+.xfer-steps b { color: var(--ink); font-weight: 600; }
+.xfer-n { width: 28px; height: 28px; border-radius: 50%; background: var(--green-soft); color: var(--green-deep); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.xfer-card { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 10px; padding: 12px 12px 12px 16px; border-radius: 16px; background: var(--bg); }
+.xfer-card span { font: 600 clamp(15px, 4.1vw, 19px)/1.2 Inter, system-ui, sans-serif; letter-spacing: .03em; color: var(--ink); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.xfer-copy { flex: none; width: 38px; height: 38px; border: 0; border-radius: 50%; background: var(--card); color: var(--green-deep); cursor: pointer; display: grid; place-items: center; }
+.xfer-copy:hover { background: var(--green-soft); }
+.xfer-card { padding: 10px 10px 10px 14px; }
+#xferTitle { font-size: clamp(24px, 6.4vw, 30px); }
+.xfer-file { display: flex; align-items: center; justify-content: center; margin: 10px 0 6px; padding: 14px; border: 1.5px dashed color-mix(in srgb, var(--green) 55%, transparent); border-radius: 16px; color: var(--green-deep); font-weight: 600; cursor: pointer; text-align: center; word-break: break-all; }
+.xfer-file:hover, .xfer-file.drag { background: var(--green-soft); }
+.xfer-file.has { border-style: solid; background: var(--green-soft); }
+.xfer-file input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+#xfer .btn { width: 100%; }
+.nocard { color: var(--muted); font-size: 15px; text-align: center; margin: 4px 0 6px; }
+.card-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.card-box b { font-variant-numeric: tabular-nums; letter-spacing: .03em; }

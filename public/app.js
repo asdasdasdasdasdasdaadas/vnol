@@ -41,11 +41,13 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
+let legacyPay = false;
+const fmtCard = (c) => String(c || '').replace(/(\d{4})(?=\d)/g, '$1 ');
 let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || [];
+  me = r.user; legacyPay = !!r.legacyPay; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || [];
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   nav.innerHTML = me
@@ -162,8 +164,8 @@ function renderDebt(d, path) {
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
     <div class="wishes" id="wishes" hidden></div>
-    ${own || ownGuest || closed ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
-    ${ownGuest ? '<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы вывести собранное.</p>' : own ? '<div id="payoutBox"></div>' : closed ? '' : `
+    ${own || ownGuest || closed || (!legacyPay && !d.card) ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
+    ${ownGuest ? `<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы ${legacyPay ? 'вывести собранное' : 'управлять долгом'}.</p>` : own ? '<div id="payoutBox"></div>' : closed ? '' : !legacyPay && !d.card ? '<p class="nocard">Автор ещё не указал карту для переводов — помочь этому долгу пока нельзя.</p>' : `
     <div class="pay">
       ${[...new Set([...(helpMode && credit > 0 && credit < fee ? [Math.max(minPay, fee - credit)] : []), 100, 500, 1000])].filter((v) => v <= left).slice(0, 3).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
       <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
@@ -221,6 +223,10 @@ async function deleteDebt(d) {
 // Помочь можно и без входа
 async function pay() {
   const amount = Number($('#sum').value);
+  if (!legacyPay) {
+    if (amount && amount < minPay) return toast(`Минимум ${minPay} ₽`);
+    return openXfer(current, amount);
+  }
   if (!amount) return toast('Выбери сумму');
   if (amount < minPay) return toast(`Минимум ${minPay} ₽`);
   const btn = $('#payBtn'); btn.disabled = true;
@@ -349,9 +355,26 @@ function fmtLeft(ms) {
 }
 const daysLeft = (ms) => { const n = Math.max(1, Math.ceil(ms / 864e5)); return `${n} ${plural(n, 'день', 'дня', 'дней')}`; };
 
+const OWN_ACTIONS = (d) => `<div class="own-actions"><button class="btn ghost share-own" id="shareOwn"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>${d.paid > 0 ? 'Поделиться успехом' : 'Поделиться долгом'} в Threads / Instagram</button>${BELL_HTML}${d.paid === 0 ? '<button class="btn ghost bell del" type="button" id="delBtn" title="Удалить долг (пока нет пополнений)" aria-label="Удалить долг"><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6M6 6l.7 10h6.6L14 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>' : ''}</div>`;
+function wireOwnActions(d, box) {
+  $('#shareOwn').onclick = () => openShare({ kind: d.paid > 0 ? 'own' : 'new', debt: d });
+  wireBell(box.querySelector('.bell:not(.del)'));
+  if ($('#delBtn')) $('#delBtn').onclick = () => deleteDebt(d);
+}
 async function loadPayout(d) {
   const box = $('#payoutBox');
   if (!box) return;
+  if (!legacyPay) { // помощь приходит переводами прямо на карту автора
+    box.innerHTML = `<div class="payout">
+        <div class="card-box"><span>${d.card ? `Переводы приходят на карту <b>•••• ${esc(d.card.slice(-4))}</b>` : '<b>Укажи карту</b> — без неё помочь твоему долгу нельзя'}</span>
+        <button class="btn${d.card ? ' ghost' : ''}" id="cardBtn">${d.card ? 'Сменить карту' : 'Указать карту'}</button></div>
+      </div>
+      <p class="payout-note">${d.card ? `Собрано ${rub(d.paid)} ₽ — засчитаны переводы с проверенными чеками.` : 'Люди будут переводить помощь напрямую тебе и прикладывать чек — сайт проверит его сам.'}</p>
+      ${OWN_ACTIONS(d)}`;
+    $('#cardBtn').onclick = () => openCard(d);
+    wireOwnActions(d, box);
+    return;
+  }
   let p;
   try { p = await api(`/debts/${d.id}/payout`); } catch { box.innerHTML = '<p class="mine">Это твой долг. Поделись ссылкой — так закроется быстрее.</p>'; return; }
   if (!box.isConnected || current !== d) return;
@@ -384,6 +407,99 @@ async function loadPayout(d) {
   tick();
   cdTimer = setInterval(tick, 1000);
 }
+
+/* ---------- Перевод на карту автора + PDF-чек ---------- */
+const xferDlg = $('#xfer');
+let xferDebt = null, xferPdf = null;
+function openXfer(d, amount) {
+  xferDebt = d; xferPdf = null;
+  $('#xferTitle').textContent = amount ? `Переведи ${rub(amount)} ₽ автору` : 'Переведи автору любую сумму';
+  $('#xferCard').textContent = fmtCard(d.card);
+  $('#xferFileName').textContent = 'Выбрать PDF-чек';
+  $('#xferDrop').classList.remove('has');
+  $('#xferFile').value = '';
+  $('#xferErr').textContent = '';
+  $('#xferSubmit').disabled = true;
+  $('#xferSubmit').textContent = 'Проверить чек';
+  xferDlg.showModal();
+}
+const closeXfer = () => { if (xferDlg.open) xferDlg.close(); xferPdf = null; };
+$('#xferClose').onclick = closeXfer;
+xferDlg.addEventListener('cancel', (e) => { e.preventDefault(); closeXfer(); });
+xferDlg.addEventListener('click', (e) => { if (e.target === xferDlg) closeXfer(); });
+$('#xferCopy').onclick = async () => {
+  const num = (xferDebt?.card || '');
+  try { await navigator.clipboard.writeText(num); toast('Номер карты скопирован'); }
+  catch { toast(fmtCard(num)); }
+};
+function takeXferFile(file) {
+  $('#xferErr').textContent = '';
+  if (!file) return;
+  if (!/\.pdf$/i.test(file.name) && file.type !== 'application/pdf') { $('#xferErr').textContent = 'Нужен именно PDF-чек'; return; }
+  if (file.size > 3 * 1024 * 1024) { $('#xferErr').textContent = 'Файл больше 3 МБ — это точно чек?'; return; }
+  const rd = new FileReader();
+  rd.onload = () => {
+    xferPdf = String(rd.result).replace(/^data:[^,]*,/, '');
+    $('#xferFileName').textContent = '📄 ' + file.name;
+    $('#xferDrop').classList.add('has');
+    $('#xferSubmit').disabled = false;
+  };
+  rd.onerror = () => { $('#xferErr').textContent = 'Не получилось открыть файл'; };
+  rd.readAsDataURL(file);
+}
+$('#xferFile').onchange = (e) => takeXferFile(e.target.files[0]);
+const drop = $('#xferDrop');
+drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('drag'));
+drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('drag'); takeXferFile(e.dataTransfer.files[0]); });
+$('#xferSubmit').onclick = async () => {
+  if (!xferPdf || !xferDebt) return;
+  const btn = $('#xferSubmit');
+  btn.disabled = true; btn.textContent = 'Проверяем чек…'; $('#xferErr').textContent = '';
+  try {
+    const wish = ($('#wish')?.value || '').trim();
+    const r = await api(`/debts/${xferDebt.id}/receipt`, wish ? { pdf: xferPdf, wish } : { pdf: xferPdf });
+    closeXfer();
+    afterPaid({ debt: r.debt, amount: r.paid, earnedPost: r.earnedPost, guest: r.guest });
+  } catch (err) {
+    $('#xferErr').textContent = err.message;
+    btn.disabled = false; btn.textContent = 'Проверить чек';
+  }
+};
+
+/* ---------- Карта автора для переводов ---------- */
+const cardDlg = $('#cardDlg');
+let cardDebt = null;
+function openCard(d) {
+  cardDebt = d;
+  const f = $('#cardForm');
+  f.card.value = ''; f.password.value = ''; f.cardPublic.checked = false;
+  $('#cardErr').textContent = '';
+  cardDlg.showModal();
+  setTimeout(() => f.card.focus(), 30);
+}
+const closeCard = () => { if (cardDlg.open) cardDlg.close(); $('#cardForm').password.value = ''; };
+$('#cardClose').onclick = closeCard;
+cardDlg.addEventListener('cancel', (e) => { e.preventDefault(); closeCard(); });
+cardDlg.addEventListener('click', (e) => { if (e.target === cardDlg) closeCard(); });
+const cardMask = (e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 19); e.target.value = v.replace(/(\d{4})(?=\d)/g, '$1 '); };
+$('#cardForm').card.oninput = cardMask;
+$('#cardForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target, btn = $('#cardSubmit');
+  const card = f.card.value.replace(/\D/g, '');
+  if (card.length < 16) return ($('#cardErr').textContent = 'Проверь номер карты');
+  if (!f.password.value) return ($('#cardErr').textContent = 'Введи пароль');
+  if (!f.cardPublic.checked) return ($('#cardErr').textContent = 'Без согласия номер не показать — а значит, и перевести не получится');
+  btn.disabled = true;
+  try {
+    const r = await api(`/debts/${cardDebt.id}/card`, { card, password: f.password.value, cardPublic: true });
+    closeCard();
+    toast('Карта сохранена');
+    if (current && current.id === cardDebt.id) renderDebt(r.debt);
+  } catch (err) { $('#cardErr').textContent = err.message; }
+  finally { btn.disabled = false; }
+};
 
 const wdDlg = $('#wd');
 let wdDebt = null;
@@ -475,22 +591,30 @@ async function newView() {
       <label>Сколько, ₽<input class="field big" name="amount" inputmode="numeric" maxlength="12" placeholder="25 000" required></label>
       <label>Что за долг<input class="field" name="title" maxlength="80" placeholder="Например: кредитка после переезда" required></label>
       <label>История<textarea class="field" name="story" maxlength="1000" placeholder="Коротко и честно: откуда долг и зачем нужна помощь" required></textarea></label>
+      ${legacyPay ? '' : '<label>Карта для переводов<input class="field" name="card" inputmode="numeric" autocomplete="cc-number" maxlength="23" placeholder="0000 0000 0000 0000" required></label>'}
       <div class="checks">
         <label class="check"><input type="checkbox" name="consentPublic"><span>Даю <a href="/consent-public" target="_blank">согласие на публикацию</a> имени и сведений о долге</span></label>
         <label class="check"><input type="checkbox" name="truth"><span>Мне есть 18, история правдива, долг мой</span></label>
+        ${legacyPay ? '' : '<label class="check"><input type="checkbox" name="cardPublic"><span>Согласен, чтобы номер карты был виден на странице долга</span></label>'}
       </div>
       <div class="err" id="err"></div>
       <button class="btn">Выложить</button>
-      <p class="form-note">Собранное можно вывести на карту через 7 дней после публикации. Условия — в <a href="/offer" target="_blank">оферте</a>.</p>
+      <p class="form-note">${legacyPay ? 'Собранное можно вывести на карту через 7 дней после публикации.' : 'Помощь приходит переводами прямо на твою карту — сайт деньги не принимает. Каждый перевод засчитывается по чеку.'} Условия — в <a href="/offer" target="_blank">оферте</a>.</p>
     </form></div>`;
   const amt = $('[name=amount]');
   amt.oninput = () => { const v = amt.value.replace(/\D/g, '').slice(0, 8); amt.value = v ? rub(Number(v)) : ''; };
+  if ($('#f').card) $('#f').card.oninput = cardMask;
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
     const data = { title: f.title.value, story: f.story.value, amount: Number(f.amount.value.replace(/\D/g, '')), consentPublic: f.consentPublic.checked, truth: f.truth.checked };
+    if (!legacyPay) {
+      data.card = f.card.value.replace(/\D/g, ''); data.cardPublic = f.cardPublic.checked;
+      if (data.card.length < 16) return ($('#err').textContent = 'Укажи карту — на неё будут приходить переводы');
+    }
     if (!data.consentPublic) return ($('#err').textContent = 'Нужно согласие на публикацию — иначе долг не показать');
     if (!data.truth) return ($('#err').textContent = 'Подтверди, что тебе есть 18 и история правдива');
+    if (!legacyPay && !data.cardPublic) return ($('#err').textContent = 'Без согласия номер карты не показать — а значит, и перевести не получится');
     try {
       const r = await api('/debts', data);
       await loadMe(); loadStats(); toast('Долг опубликован');
@@ -518,7 +642,7 @@ async function meView() {
         <h3>${esc(d.title)}</h3>
         <div class="sum">${d.paid >= d.amount ? '<span class="zero">в ноль.</span>' : rub(d.amount - d.paid) + ' ₽'}</div>
         <div class="bar"><i data-w="${Math.min(100, d.paid / d.amount * 100)}"></i></div>
-        ${d.unlockAt > r.now ? `<div class="wd">вывод собранного — через ${daysLeft(d.unlockAt - r.now)}</div>` : d.available > 0 && !d.payoutsOn ? `<div class="wd">${rub(d.available)} ₽ — вывод на карту скоро</div>` : d.available > 0 ? `<div class="wd ready">можно вывести ${rub(d.available)} ₽ →</div>` : ''}
+        ${!legacyPay ? (d.card || d.paid >= d.amount ? '' : '<div class="wd ready">укажи карту для переводов →</div>') : d.unlockAt > r.now ? `<div class="wd">вывод собранного — через ${daysLeft(d.unlockAt - r.now)}</div>` : d.available > 0 && !d.payoutsOn ? `<div class="wd">${rub(d.available)} ₽ — вывод на карту скоро</div>` : d.available > 0 ? `<div class="wd ready">можно вывести ${rub(d.available)} ₽ →</div>` : ''}
       </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>
     <div class="acc-foot"><button class="linkbtn" id="delAccBtn">Удалить аккаунт</button></div>`;
   view.querySelectorAll('.bar i[data-w]').forEach((i) => { i.style.width = Number(i.dataset.w) + '%'; });
