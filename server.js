@@ -143,6 +143,8 @@ db.exec(`
 `);
 try { db.exec('ALTER TABLE debts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0'); } catch {}   // 0 виден · 1 скрыт админом · 2 скрыт жалобами · 3 автор удалил аккаунт
 try { db.exec('ALTER TABLE users ADD COLUMN deleted_at INTEGER'); } catch {}
+try { db.exec('ALTER TABLE invoices ADD COLUMN wish TEXT'); } catch {}   // пожелание автору долга (необязательно)
+try { db.exec('ALTER TABLE payments ADD COLUMN wish TEXT'); } catch {}   // показывается на странице долга только после оплаты
 
 // Миграция: помощь долгу №1 теперь копится (35 + 65 = право выложить долг)
 try { db.exec('ALTER TABLE invoices ADD COLUMN credit_used INTEGER NOT NULL DEFAULT 0'); } catch {}
@@ -323,8 +325,8 @@ function settleInvoice(invId) {
     const changed = db.prepare("UPDATE invoices SET status = 'paid', paid_at = ? WHERE id = ? AND status != 'paid'").run(Date.now(), invId).changes;
     if (!changed) return null;
     const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
-    db.prepare('INSERT INTO payments (invoice_id, debt_id, user_id, guest_id, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(inv.id, inv.debt_id, inv.user_id, inv.guest_id, inv.amount, Date.now());
+    db.prepare('INSERT INTO payments (invoice_id, debt_id, user_id, guest_id, amount, wish, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(inv.id, inv.debt_id, inv.user_id, inv.guest_id, inv.amount, inv.wish || null, Date.now());
     db.prepare('UPDATE debts SET paid = paid + ? WHERE id = ?').run(inv.amount, inv.debt_id);
     if (inv.earn_post && inv.user_id) grantFees(inv.user_id);
     return inv;
@@ -334,10 +336,11 @@ function settleInvoice(invId) {
   const who = done.user_id ? uid(done.user_id) : 'гость';
   const left = Math.max(0, d.amount - d.paid);
   notify(`💸 <b>Пополнение +${rubTg(done.amount)} ₽</b>\nДолг №${d.id} «${tgEsc(d.title)}» (автор #${d.user_id})\nОт: ${who}\n` +
+    (done.wish ? `💬 «${tgEsc(done.wish)}»\n` : '') +
     (left ? `Осталось: ${rubTg(left)} ₽ из ${rubTg(d.amount)} ₽` : '🎉 Долг закрыт в ноль!') + `\n${PUBLIC_URL}/d/${d.id}`);
   // автору — каждое пополнение; помогавшим — когда долг закрыт
   push.notifyUser(d.user_id, left
-    ? { title: `+${rubPush(done.amount)} ₽ на твой долг`, body: `«${d.title}» — осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
+    ? { title: `+${rubPush(done.amount)} ₽ на твой долг`, body: done.wish ? `«${done.wish}» · осталось ${rubPush(left)} ₽` : `«${d.title}» — осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
     : { title: 'Твой долг в ноль! 🎉', body: `«${d.title}» закрыт полностью. Спасибо всем, кто помог`, url: `/d/${d.id}`, tag: `debt-${d.id}` });
   if (!left) {
     const helpers = db.prepare('SELECT DISTINCT user_id FROM payments WHERE debt_id = ? AND user_id IS NOT NULL AND user_id != ?').all(d.id, d.user_id);
@@ -516,6 +519,14 @@ const visibleDebt = (id, user) => { const d = publicDebt(id); return d && (!d.hi
 function logConsent(req, userId, kinds, refId = null) {
   const st = db.prepare('INSERT INTO consents (user_id, kind, version, ref_id, ip, ua, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
   for (const k of kinds) st.run(userId, k, CONSENT_VERSION, refId, clientIp(req), cleanText(req.headers['user-agent'], 300), Date.now());
+}
+// Пожелание: коротко, без ссылок и контактов (иначе это превратится в рекламу)
+const WISH_MAX = 140;
+function cleanWish(v) {
+  const w = cleanText(v, WISH_MAX).replace(/\s+/g, ' ');
+  if (!w) return { wish: null };
+  if (/https?:|www\.|t\.me|\b[a-z0-9-]+\.(ru|com|org|net|me|io|рф|su|cc|xyz)\b|@[a-z0-9_]{4,}|\+?\d[\d\s()-]{8,}\d/i.test(w)) return { error: 'В пожелании нельзя оставлять ссылки и контакты' };
+  return { wish: w };
 }
 const REPORT_REASONS = { fake: 'Выдуманная история / мошенничество', personal: 'Чужие личные данные', offensive: 'Оскорбления или угрозы', spam: 'Реклама или спам', other: 'Другое' };
 const openDebtOf = (userId) => db.prepare('SELECT id FROM debts WHERE user_id = ? AND paid < amount ORDER BY id LIMIT 1').get(userId);
@@ -776,12 +787,14 @@ async function api(req, res, url) {
     const asked = toInt(body.amount);
     if (!(asked >= MIN_PAY)) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
     const amount = Math.min(asked, left);
+    const w = cleanWish(body.wish);
+    if (w.error) return send(res, 400, { error: w.error });
     // Помощь от POST_FEE ₽ (или закрытие долга целиком) даёт право выложить свой долг один раз
     // …но только если это долг №ENTRY_DEBT_ID (пока он открыт)
     const entry = entryDebt(user ? user.id : 0);
     const earnPost = !entry || entry.id === d.id ? (amount === left ? 2 : 1) : 0; // любая сумма копится
-    const invId = Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(user ? user.id : null, guestId, d.id, amount, earnPost, Date.now()).lastInsertRowid);
+    const invId = Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, wish, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(user ? user.id : null, guestId, d.id, amount, earnPost, w.wish, Date.now()).lastInsertRowid);
 
     if (!ANORE.key) { // демо-режим
       settleInvoice(invId);
@@ -893,6 +906,20 @@ async function api(req, res, url) {
       notifyPayout(wid.id);
       return send(res, 502, { error: msg });
     }
+  }
+
+  // Пожелания к долгу (без имён — только текст, сумма и время)
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/wishes$/))) {
+    const d = visibleDebt(Number(m[1]), user);
+    if (!d) return send(res, 404, { error: 'Нет такого долга' });
+    const wishes = db.prepare('SELECT id, wish AS text, amount, created_at FROM payments WHERE debt_id = ? AND wish IS NOT NULL ORDER BY id DESC LIMIT 30').all(d.id);
+    return send(res, 200, { wishes, now: Date.now() });
+  }
+  // Модерация: убрать пожелание
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/admin\/wishes\/(\d{1,12})\/delete$/))) {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    db.prepare('UPDATE payments SET wish = NULL WHERE id = ?').run(Number(m[1]));
+    return send(res, 200, { ok: true });
   }
 
   // Пожаловаться на долг — можно и без аккаунта. Одна жалоба от человека; набралось REPORTS_TO_HIDE — долг скрыт до проверки.
