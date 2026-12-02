@@ -12,7 +12,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
-const { legalPage, operator } = require('./legal');
+const { legalPage, operator, CONSENT_VERSION } = require('./legal');
 const { createPush } = require('./push');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
@@ -42,6 +42,9 @@ const POST_FEE = 100;          // минимальная помощь чужом
 const MIN_PAY = 10;            // минимальный платёж, ₽
 const MAX_DEBT = 10_000_000;   // максимальная сумма долга, ₽
 const MAX_OPEN_DEBTS = 1;      // у одного аккаунта — один открытый долг
+const REPORTS_TO_HIDE = Number(process.env.REPORTS_TO_HIDE) || 5; // столько разных жалоб — и долг скрыт до проверки
+const ADMIN_EMAILS = new Set((process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean));
+const ENTRY_DEBT_IS_OPERATOR = process.env.ENTRY_DEBT_IS_OPERATOR !== '0'; // долг №1 — долг Администрации (раскрываем в оферте)
 const SESSION_TTL = 30 * 864e5;
 const WITHDRAW_DELAY = 7 * 864e5; // вывод собранного открывается через 7 дней после публикации долга
 const MIN_WITHDRAW = 500;         // минимум вывода на карту в Anore, ₽
@@ -121,7 +124,26 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS webhook_deliveries (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
   CREATE TABLE IF NOT EXISTS guest_links (gid TEXT NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (gid, user_id)); -- браузер ↔ аккаунты, входившие с него
+  CREATE TABLE IF NOT EXISTS consents (           -- журнал согласий (152-ФЗ): кто, на что, какую редакцию, откуда
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL,                     -- без REFERENCES: журнал остаётся и после удаления аккаунта
+    kind TEXT NOT NULL,                           -- pd · public · adult · truth · own_card · offer
+    version TEXT NOT NULL,
+    ref_id INTEGER,                               -- долг или вывод, к которому относится согласие
+    ip TEXT, ua TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS reports (            -- жалобы на долги
+    id INTEGER PRIMARY KEY,
+    debt_id INTEGER NOT NULL REFERENCES debts(id),
+    reporter TEXT NOT NULL,                       -- u:<id> или g:<метка гостя> — одна жалоба от одного человека
+    reason TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (debt_id, reporter)
+  );
 `);
+try { db.exec('ALTER TABLE debts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0'); } catch {}   // 0 виден · 1 скрыт админом · 2 скрыт жалобами · 3 автор удалил аккаунт
+try { db.exec('ALTER TABLE users ADD COLUMN deleted_at INTEGER'); } catch {}
 
 // Миграция: помощь долгу №1 теперь копится (35 + 65 = право выложить долг)
 try { db.exec('ALTER TABLE invoices ADD COLUMN credit_used INTEGER NOT NULL DEFAULT 0'); } catch {}
@@ -142,7 +164,7 @@ function tx(fn) {
 const kvGet = (k) => db.prepare('SELECT v FROM kv WHERE k = ?').get(k)?.v;
 const kvSet = (k, v) => db.prepare('INSERT INTO kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v').run(k, String(v));
 const tgEsc = (v) => String(v ?? '').replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
-const maskEmail = (e) => { const [a, d] = String(e).split('@'); return `${a.slice(0, 2)}***@${d || ''}`; };
+const uid = (id) => `пользователь #${id}`; // в Telegram — только номера, без имён и почт
 const rubTg = (n) => Math.round(n).toLocaleString('ru-RU').replace(/[\s,]/g, ' ');
 const tgQueue = [];
 // Шлём ТОЛЬКО в канал из TG_CHAT_ID: @username канала или его id вида -100…
@@ -309,10 +331,10 @@ function settleInvoice(invId) {
     return inv;
   });
   if (!done) return;
-  const d = db.prepare('SELECT d.*, u.name AS author FROM debts d JOIN users u ON u.id = d.user_id WHERE d.id = ?').get(done.debt_id);
-  const who = done.user_id ? tgEsc(db.prepare('SELECT name FROM users WHERE id = ?').get(done.user_id)?.name) : 'гость';
+  const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(done.debt_id);
+  const who = done.user_id ? uid(done.user_id) : 'гость';
   const left = Math.max(0, d.amount - d.paid);
-  notify(`💸 <b>Пополнение +${rubTg(done.amount)} ₽</b>\nДолг №${d.id} «${tgEsc(d.title)}» (${tgEsc(d.author)})\nОт: ${who}\n` +
+  notify(`💸 <b>Пополнение +${rubTg(done.amount)} ₽</b>\nДолг №${d.id} «${tgEsc(d.title)}» (автор #${d.user_id})\nОт: ${who}\n` +
     (left ? `Осталось: ${rubTg(left)} ₽ из ${rubTg(d.amount)} ₽` : '🎉 Долг закрыт в ноль!') + `\n${PUBLIC_URL}/d/${d.id}`);
   // автору — каждое пополнение; помогавшим — когда долг закрыт
   push.notifyUser(d.user_id, left
@@ -427,8 +449,8 @@ function startSession(req, res, userId) {
 // ---------- HTTP-хелперы ----------
 const SECURITY_HEADERS = {
   'Content-Security-Policy': [
-    "default-src 'self'", "script-src 'self'", "style-src 'self' https://fonts.googleapis.com",
-    'font-src https://fonts.gstatic.com', "img-src 'self' data:", "connect-src 'self'",
+    "default-src 'self'", "script-src 'self'", "style-src 'self'",
+    "font-src 'self'", "img-src 'self' data:", "connect-src 'self'",
     "frame-ancestors 'none'", "base-uri 'none'", "form-action 'self'", "object-src 'none'",
   ].join('; '),
   'X-Content-Type-Options': 'nosniff',
@@ -477,17 +499,26 @@ const cleanText = (v, max) => String(v ?? '').replace(/[\u0000-\u0008\u000B\u000
 const toInt = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.floor(n) : NaN; };
 
 const DEBT_SELECT = `
-  SELECT d.id, d.title, d.story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.user_id,
+  SELECT d.id, d.title, d.story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.user_id, d.hidden,
          u.name AS author,
          (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers
   FROM debts d JOIN users u ON u.id = d.user_id`;
-const OPEN = 'd.paid < d.amount';
+const OPEN = 'd.paid < d.amount AND d.hidden = 0'; // открытые и не скрытые — их видят все
 const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? AND used_by_debt IS NULL LIMIT 1').get(userId);
 // Если помогать некому (все чужие долги закрыты) — публикация бесплатна
-const nobodyToHelp = (userId) => !db.prepare('SELECT 1 FROM debts WHERE paid < amount AND user_id != ? LIMIT 1').get(userId);
+const nobodyToHelp = (userId) => !db.prepare('SELECT 1 FROM debts WHERE paid < amount AND hidden = 0 AND user_id != ? LIMIT 1').get(userId);
 const publicDebt = (id) => db.prepare(`${DEBT_SELECT} WHERE d.id = ?`).get(id);
 // Долг, которому идёт первая помощь (дающая право выложить свой). Если он закрыт или свой — подходит любой.
-const entryDebt = (userId) => db.prepare('SELECT * FROM debts WHERE id = ? AND paid < amount AND user_id != ?').get(ENTRY_DEBT_ID, userId || 0);
+const entryDebt = (userId) => db.prepare('SELECT * FROM debts WHERE id = ? AND paid < amount AND hidden = 0 AND user_id != ?').get(ENTRY_DEBT_ID, userId || 0);
+const isAdmin = (user) => !!user && ADMIN_EMAILS.has(db.prepare('SELECT email FROM users WHERE id = ?').get(user.id)?.email);
+// Скрытый долг видят только автор и админ; остальным — «нет такого долга»
+const visibleDebt = (id, user) => { const d = publicDebt(id); return d && (!d.hidden || (user && (d.user_id === user.id || isAdmin(user)))) ? d : null; };
+// Журнал согласий: что, какую редакцию, когда, с какого IP и браузера
+function logConsent(req, userId, kinds, refId = null) {
+  const st = db.prepare('INSERT INTO consents (user_id, kind, version, ref_id, ip, ua, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
+  for (const k of kinds) st.run(userId, k, CONSENT_VERSION, refId, clientIp(req), cleanText(req.headers['user-agent'], 300), Date.now());
+}
+const REPORT_REASONS = { fake: 'Выдуманная история / мошенничество', personal: 'Чужие личные данные', offensive: 'Оскорбления или угрозы', spam: 'Реклама или спам', other: 'Другое' };
 const openDebtOf = (userId) => db.prepare('SELECT id FROM debts WHERE user_id = ? AND paid < amount ORDER BY id LIMIT 1').get(userId);
 
 // ---------- Вывод денег автору долга ----------
@@ -512,10 +543,10 @@ function setPayoutStatus(id, raw) {
   if (ch && (st === 'paid' || st === 'rejected')) notifyPayout(id);
 }
 function notifyPayout(id) {
-  const w = db.prepare('SELECT w.*, u.name FROM withdrawals w JOIN users u ON u.id = w.user_id WHERE w.id = ?').get(id);
+  const w = db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(id);
   if (!w) return;
   const head = { pending: '🏦 Заявка на вывод', approved: '🏦 Вывод принят', paid: '✅ Вывод выплачен', rejected: '❌ Вывод отклонён', failed: '⚠️ Вывод не создан' }[w.status] || 'Вывод';
-  notify(`<b>${head}: ${rubTg(w.amount)} ₽</b>\n${tgEsc(w.name)} · долг №${w.debt_id} · карта ${tgEsc(w.card_mask)}` +
+  notify(`<b>${head}: ${rubTg(w.amount)} ₽</b>\n${uid(w.user_id)} · долг №${w.debt_id}` +
     (w.fee ? `\nКомиссия ${rubTg(w.fee)} ₽` : '') + (w.status === 'failed' && w.error ? `\n${tgEsc(w.error.slice(0, 200))}` : ''));
   if (w.status === 'paid') push.notifyUser(w.user_id, { title: `Выплата пришла: ${rubPush(w.net || w.amount)} ₽`, body: `Деньги отправлены на карту ${w.card_mask}`, url: `/d/${w.debt_id}`, tag: `wd-${w.id}` });
   if (w.status === 'rejected') push.notifyUser(w.user_id, { title: 'Выплата отклонена', body: 'Деньги снова доступны к выводу — проверь номер карты и попробуй ещё раз', url: `/d/${w.debt_id}`, tag: `wd-${w.id}` });
@@ -598,10 +629,13 @@ async function api(req, res, url) {
     if (name.length < 2) return send(res, 400, { error: 'Как тебя зовут?' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return send(res, 400, { error: 'Проверь почту' });
     if (pw.length < 8 || pw.length > 128) return send(res, 400, { error: 'Пароль — от 8 символов' });
+    if (body.consent !== true) return send(res, 400, { error: 'Нужно согласие на обработку персональных данных' });
+    if (body.adult !== true) return send(res, 400, { error: 'Подтверди, что тебе есть 18 лет, и прими оферту' });
     if (db.prepare('SELECT 1 FROM users WHERE email = ?').get(email)) return send(res, 409, { error: 'Такая почта уже есть — войди' });
     const r = db.prepare('INSERT INTO users (name, email, pass, created_at) VALUES (?, ?, ?, ?)').run(name, email, hashPassword(pw), Date.now());
+    logConsent(req, Number(r.lastInsertRowid), ['pd', 'adult', 'offer']);
     startSession(req, res, Number(r.lastInsertRowid));
-    notify(`🆕 <b>Регистрация</b>: ${tgEsc(name)} · ${tgEsc(maskEmail(email))}`);
+    notify(`🆕 <b>Регистрация</b>: ${uid(r.lastInsertRowid)}`);
     return send(res, 200, { ok: true });
   }
 
@@ -613,7 +647,7 @@ async function api(req, res, url) {
     const ok = checkPassword(pw, u ? u.pass : DUMMY_HASH); // одинаковое время ответа, есть такая почта или нет
     if (!u || !ok) return send(res, 401, { error: 'Неверная почта или пароль' });
     startSession(req, res, u.id);
-    notify(`🔑 <b>Вход</b>: ${tgEsc(db.prepare('SELECT name FROM users WHERE id = ?').get(u.id).name)} · ${tgEsc(maskEmail(email))}`);
+    notify(`🔑 <b>Вход</b>: ${uid(u.id)}`);
     return send(res, 200, { ok: true });
   }
 
@@ -648,7 +682,7 @@ async function api(req, res, url) {
       return send(res, 200, { user: null, ...cfg, entryId: entryDebt(0)?.id || null, credit: creditOf(null, gid), mineIds });
     }
     const open = openDebtOf(user.id);
-    return send(res, 200, { user: { id: user.id, name: user.name, openDebt: open ? open.id : null,
+    return send(res, 200, { user: { id: user.id, name: user.name, openDebt: open ? open.id : null, admin: isAdmin(user) || undefined,
       canPost: !open && (!!unusedFee(user.id) || nobodyToHelp(user.id)) }, ...cfg, entryId: entryDebt(user.id)?.id || null, credit: creditOf(user.id) });
   }
 
@@ -662,6 +696,8 @@ async function api(req, res, url) {
     if (title.length < 3) return send(res, 400, { error: 'Напиши, что за долг' });
     if (story.length < 10) return send(res, 400, { error: 'Расскажи историю чуть подробнее' });
     if (!(amount >= 100 && amount <= MAX_DEBT)) return send(res, 400, { error: 'Сумма от 100 ₽ до 10 млн ₽' });
+    if (body.consentPublic !== true) return send(res, 400, { error: 'Нужно согласие на публикацию данных о долге' });
+    if (body.truth !== true) return send(res, 400, { error: 'Подтверди, что тебе есть 18 и история правдива' });
     const id = tx(() => {
       if (db.prepare('SELECT COUNT(*) AS c FROM debts WHERE user_id = ? AND paid < amount').get(user.id).c >= MAX_OPEN_DEBTS) return -1;
       const fee = unusedFee(user.id);
@@ -672,7 +708,8 @@ async function api(req, res, url) {
     });
     if (id === -1) return send(res, 400, { error: 'У тебя уже есть открытый долг. Новый можно выложить, когда этот закроется (или удали его, пока нет пополнений)' });
     if (!id) return send(res, 402, { error: `Сначала помоги долгу №${entryDebt(user.id)?.id || ''} от ${POST_FEE} ₽`.replace('№ ', '') });
-    notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${tgEsc(user.name)}\n${PUBLIC_URL}/d/${id}`);
+    logConsent(req, user.id, ['public', 'truth'], id);
+    notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${uid(user.id)}\n${PUBLIC_URL}/d/${id}`);
     return send(res, 200, { id });
   }
 
@@ -712,7 +749,7 @@ async function api(req, res, url) {
 
   let m;
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})$/))) {
-    const d = publicDebt(Number(m[1]));
+    const d = visibleDebt(Number(m[1]), user);
     return d ? send(res, 200, { debt: d }) : send(res, 404, { error: 'Нет такого долга' });
   }
 
@@ -731,7 +768,7 @@ async function api(req, res, url) {
     if (pending >= 5) return send(res, 429, { error: 'Уже есть 5 неоплаченных счетов — оплати их или подожди' });
 
     const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
-    if (!d) return send(res, 404, { error: 'Нет такого долга' });
+    if (!d || d.hidden) return send(res, 404, { error: 'Нет такого долга' });
     if ((user && d.user_id === user.id) || (!user && db.prepare('SELECT 1 FROM guest_links WHERE gid = ? AND user_id = ?').get(guestId, d.user_id))) {
       return send(res, 400, { error: 'Свой долг пополнить нельзя' });
     }
@@ -787,12 +824,13 @@ async function api(req, res, url) {
         return { s: 409, error: 'Кто-то прямо сейчас оплачивает этот долг — попробуй позже' };
       }
       db.prepare('UPDATE fees SET used_by_debt = NULL WHERE used_by_debt = ?').run(d.id);
+      db.prepare('DELETE FROM reports WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM invoices WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM debts WHERE id = ?').run(d.id);
       return { s: 200, d };
     });
     if (r.s !== 200) return send(res, r.s, { error: r.error });
-    notify(`🗑 <b>Долг №${r.d.id} удалён</b> автором\n«${tgEsc(r.d.title)}» · ${tgEsc(user.name)}`);
+    notify(`🗑 <b>Долг №${r.d.id} удалён</b> автором\n«${tgEsc(r.d.title)}» · ${uid(user.id)}`);
     return send(res, 200, { ok: true });
   }
 
@@ -814,6 +852,8 @@ async function api(req, res, url) {
     const pw = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
     if (!PAYOUTS_ON) return send(res, 503, { error: 'Вывод на карту скоро заработает — деньги закреплены за твоим долгом' });
     if (!checkPassword(pw, u.pass)) return send(res, 403, { error: 'Неверный пароль' });
+    if (d.hidden) return send(res, 403, { error: 'Долг скрыт до проверки — вывод пока недоступен. Напиши в поддержку' });
+    if (body.ownCard !== true) return send(res, 400, { error: 'Подтверди, что карта оформлена на тебя' });
     if (Date.now() < d.created_at + WITHDRAW_DELAY) return send(res, 400, { error: 'Вывод ещё не открыт', unlockAt: d.created_at + WITHDRAW_DELAY });
     const card = String(body.card ?? '').replace(/[\s-]/g, '');
     if (!/^\d{16,19}$/.test(card) || !luhn(card)) return send(res, 400, { error: 'Проверь номер карты' });
@@ -828,6 +868,7 @@ async function api(req, res, url) {
       return { id: Number(r.lastInsertRowid), amount };
     });
     if (wid.error) return send(res, 400, { error: wid.error });
+    logConsent(req, user.id, ['own_card'], wid.id);
 
     if (!ANORE.key) { // демо-режим: «выплата» проходит сразу
       db.prepare("UPDATE withdrawals SET status = 'paid', fee = 0, net = amount, updated_at = ? WHERE id = ?").run(Date.now(), wid.id);
@@ -853,6 +894,79 @@ async function api(req, res, url) {
       notifyPayout(wid.id);
       return send(res, 502, { error: msg });
     }
+  }
+
+  // Пожаловаться на долг — можно и без аккаунта. Одна жалоба от человека; набралось REPORTS_TO_HIDE — долг скрыт до проверки.
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/report$/))) {
+    if (limited(`rep:${ip}`, 10, 36e5)) return tooMany(res);
+    const reason = REPORT_REASONS[body.reason] ? body.reason : null;
+    if (!reason) return send(res, 400, { error: 'Выбери причину' });
+    const d = db.prepare('SELECT * FROM debts WHERE id = ? AND hidden = 0').get(Number(m[1]));
+    if (!d) return send(res, 404, { error: 'Нет такого долга' });
+    let reporter;
+    if (user) reporter = `u:${user.id}`;
+    else {
+      let gid = guestIdOf(req);
+      if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); }
+      reporter = `g:${gid}`;
+    }
+    if (user && d.user_id === user.id) return send(res, 400, { error: 'Это твой долг' });
+    const note = cleanText(body.note, 300);
+    const r = db.prepare('INSERT OR IGNORE INTO reports (debt_id, reporter, reason, created_at) VALUES (?, ?, ?, ?)')
+      .run(d.id, reporter, note ? `${reason}: ${note}` : reason, Date.now());
+    if (!r.changes) return send(res, 200, { ok: true, already: true });
+    const n = db.prepare('SELECT COUNT(*) AS c FROM reports WHERE debt_id = ?').get(d.id).c;
+    const hide = n >= REPORTS_TO_HIDE && db.prepare('UPDATE debts SET hidden = 2 WHERE id = ? AND hidden = 0').run(d.id).changes;
+    notify(`🚩 <b>Жалоба на долг №${d.id}</b> (${n})\n«${tgEsc(d.title)}»\nПричина: ${tgEsc(REPORT_REASONS[reason])}${note ? `\n${tgEsc(note)}` : ''}` +
+      (hide ? '\n⛔️ Долг скрыт до проверки' : '') + `\n${PUBLIC_URL}/d/${d.id}`);
+    return send(res, 200, { ok: true });
+  }
+
+  // Модерация: скрыть или вернуть долг (только для почт из ADMIN_EMAILS)
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/admin\/debts\/(\d{1,12})\/hide$/))) {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.hidden === 3) return send(res, 404, { error: 'Нет такого долга' });
+    const hide = body.hidden === true;
+    db.prepare('UPDATE debts SET hidden = ? WHERE id = ?').run(hide ? 1 : 0, d.id);
+    if (!hide) db.prepare('DELETE FROM reports WHERE debt_id = ?').run(d.id); // проверили — старые жалобы больше не считаем
+    notify(`${hide ? '⛔️' : '✅'} <b>Долг №${d.id} ${hide ? 'скрыт' : 'возвращён'}</b> модератором ${uid(user.id)}\n${PUBLIC_URL}/d/${d.id}`);
+    return send(res, 200, { ok: true, debt: publicDebt(d.id) });
+  }
+
+  // Удалить аккаунт: имя, почта и пароль стираются; долги без пожертвований удаляются, остальные скрываются
+  if (route === 'POST /api/account/delete') {
+    if (!user) return needAuth();
+    if (limited(`acdel:${user.id}`, 5, 36e5)) return tooMany(res);
+    const u = db.prepare('SELECT pass FROM users WHERE id = ?').get(user.id);
+    const pw = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
+    if (!checkPassword(pw, u.pass)) return send(res, 403, { error: 'Неверный пароль' });
+    const r = tx(() => {
+      const debts = db.prepare('SELECT * FROM debts WHERE user_id = ?').all(user.id);
+      for (const d of debts) {
+        const p = payoutInfo(d);
+        if (p.inProgress) return { error: `По долгу №${d.id} идёт выплата — дождись её` };
+        if (PAYOUTS_ON && p.available >= MIN_WITHDRAW) return { error: `На долге №${d.id} есть ${rubFmt(p.available)} ₽ — сначала выведи их` };
+      }
+      for (const d of debts) {
+        if (db.prepare('SELECT 1 FROM payments WHERE debt_id = ? LIMIT 1').get(d.id)) {
+          db.prepare('UPDATE debts SET hidden = 3 WHERE id = ?').run(d.id);
+        } else {
+          db.prepare('DELETE FROM reports WHERE debt_id = ?').run(d.id);
+          db.prepare('DELETE FROM invoices WHERE debt_id = ?').run(d.id);
+          db.prepare('UPDATE fees SET used_by_debt = NULL WHERE used_by_debt = ?').run(d.id);
+          db.prepare('DELETE FROM debts WHERE id = ?').run(d.id);
+        }
+      }
+      db.prepare('UPDATE users SET name = ?, email = ?, pass = ?, deleted_at = ? WHERE id = ?')
+        .run('Удалённый пользователь', `deleted-${user.id}@deleted.invalid`, hashPassword(crypto.randomUUID()), Date.now(), user.id);
+      for (const t of ['sessions', 'push_subs', 'guest_links']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
+      return { ok: true, n: debts.length };
+    });
+    if (r.error) return send(res, 400, { error: r.error });
+    addCookie(res, cookie('sid', '', 0));
+    notify(`👋 <b>Аккаунт удалён</b>: ${uid(user.id)}`);
+    return send(res, 200, { ok: true });
   }
 
   // Статус счёта — только своего (по аккаунту или по метке гостя)
@@ -918,12 +1032,13 @@ function fullStats() {
     const d = Math.floor((start + msk) / day) + i, r = rows.find((x) => x.d === d);
     return { date: new Date(d * day).toISOString().slice(0, 10), n: r ? r.n : 0, sum: r ? r.sum : 0 };
   });
-  const recent = db.prepare(`SELECT p.amount, p.created_at, d.id AS debt_id, d.title FROM payments p JOIN debts d ON d.id = p.debt_id
+  const recent = db.prepare(`SELECT p.amount, p.created_at, d.id AS debt_id, d.title FROM payments p JOIN debts d ON d.id = p.debt_id AND d.hidden = 0
     ORDER BY p.id DESC LIMIT 6`).all();
   return { donations: tot.n, raised: tot.sum, biggest: tot.max, avg: tot.n ? Math.round(tot.sum / tot.n) : 0, helpers,
     debts: debts.n, debtsClosed: debts.closed, today, byDay, recent, now };
 }
 
+const LEGAL_PAGES = new Set(['/privacy', '/offer', '/consent', '/consent-public']);
 function renderPage(req, res, url) {
   let status = 200, head, body = '';
   const p = url.pathname.replace(/\/+$/, '') || '/';
@@ -937,7 +1052,7 @@ function renderPage(req, res, url) {
     body = `<section class="debt seo-pre"><h1 class="title display">Помоги закрыть чужой долг</h1><p class="story">${escHtml(SITE_DESC)}</p>
 ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d.id}">${escHtml(d.title)} — осталось ${rubFmt(d.amount - d.paid)} ₽</a></li>`).join('')}</ul>` : ''}</section>`;
   } else if ((m = p.match(/^\/d\/(\d{1,12})$/))) {
-    const d = publicDebt(Number(m[1]));
+    const d = visibleDebt(Number(m[1]), currentUser(req));
     if (!d) {
       status = 404;
       head = seoHead({ title: 'Долг не найден — в ноль.', description: SITE_DESC, pathName: p, noindex: true });
@@ -946,13 +1061,15 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
       const closed = left === 0;
       const title = closed ? `${d.title} — закрыт в ноль. · в ноль.` : `${d.title} — осталось ${rubFmt(left)} ₽ · в ноль.`;
       const description = clip(`${closed ? 'Долг закрыт полностью.' : `Осталось ${rubFmt(left)} ₽ из ${rubFmt(d.amount)} ₽.`} ${d.story}`, 160);
-      head = seoHead({ title, description, pathName: `/d/${d.id}`, type: 'article' });
+      head = seoHead({ title, description, pathName: `/d/${d.id}`, type: 'article', noindex: !!d.hidden });
       body = `<article class="debt seo-pre"><div class="amount display">${closed ? '0' : rubFmt(left)} ₽</div>
 <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rubFmt(d.amount)} ₽`}</div>
 <h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p></article>`;
     }
-  } else if (p === '/privacy' || p === '/offer') {
-    const doc = legalPage(p.slice(1), { site: new URL(PUBLIC_URL).host, url: PUBLIC_URL });
+  } else if (LEGAL_PAGES.has(p)) {
+    const e = ENTRY_DEBT_IS_OPERATOR && db.prepare('SELECT d.id, d.title, u.name AS author FROM debts d JOIN users u ON u.id = d.user_id WHERE d.id = ?').get(ENTRY_DEBT_ID);
+    const doc = legalPage(p.slice(1), { site: new URL(PUBLIC_URL).host, url: PUBLIC_URL,
+      entry: ENTRY_DEBT_IS_OPERATOR ? (e || { id: ENTRY_DEBT_ID }) : null });
     head = seoHead({ title: doc.title, description: doc.description, pathName: p });
     body = `<article class="legal">${doc.html}</article>`;
   } else if (p === '/stats') {
@@ -979,18 +1096,18 @@ function robots(res) {
 }
 function sitemap(res) {
   const day = (t) => new Date(t).toISOString().slice(0, 10);
-  const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts ORDER BY id DESC LIMIT 45000').all();
+  const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts WHERE hidden = 0 ORDER BY id DESC LIMIT 45000').all();
   const urls = [`<url><loc>${PUBLIC_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
     `<url><loc>${PUBLIC_URL}/stats</loc><changefreq>daily</changefreq><priority>0.6</priority></url>`,
     `<url><loc>${PUBLIC_URL}/offer</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`,
-    `<url><loc>${PUBLIC_URL}/privacy</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`,
+    ...['privacy', 'consent', 'consent-public'].map((k) => `<url><loc>${PUBLIC_URL}/${k}</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`),
     ...debts.map((d) => `<url><loc>${PUBLIC_URL}/d/${d.id}</loc><lastmod>${day(d.created_at)}</lastmod><changefreq>${d.open ? 'daily' : 'monthly'}</changefreq><priority>${d.open ? '0.8' : '0.3'}</priority></url>`)];
   res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=900' });
   res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
 }
 
 // ---------- Статика ----------
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
   if (url.pathname === '/robots.txt') return robots(res);
@@ -1003,7 +1120,7 @@ function serveStatic(req, res, url) {
   if (ext === '.html' || !ext || path.basename(file).startsWith('.') || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     return renderPage(req, res, url); // страницы сайта — с мета-тегами под каждую
   }
-  res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': ext === '.png' || ext === '.svg' ? 'public, max-age=86400' : 'no-cache' });
+  res.writeHead(200, { 'Content-Type': TYPES[ext] || 'application/octet-stream', 'Cache-Control': ext === '.woff2' ? 'public, max-age=31536000, immutable' : ext === '.png' || ext === '.svg' ? 'public, max-age=86400' : 'no-cache' });
   if (req.method === 'HEAD') return res.end();
   fs.createReadStream(file).pipe(res);
 }

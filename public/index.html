@@ -9,9 +9,8 @@
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="preload" href="/fonts/unbounded-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/fonts/fonts.css">
 <link rel="stylesheet" href="/style.css">
 <script src="/app.js" defer></script>
 </head>
@@ -40,6 +39,10 @@
       <label id="nameRow">Имя<input class="field" name="name" autocomplete="given-name" maxlength="40"></label>
       <label>Почта<input class="field" name="email" type="email" autocomplete="email" maxlength="254" required></label>
       <label>Пароль<input class="field" name="password" type="password" minlength="8" maxlength="128" required></label>
+      <div class="checks" id="regChecks">
+        <label class="check"><input type="checkbox" name="consent"><span>Даю <a href="/consent" target="_blank">согласие на обработку персональных данных</a></span></label>
+        <label class="check"><input type="checkbox" name="adult"><span>Мне есть 18 лет, принимаю <a href="/offer" target="_blank">оферту</a></span></label>
+      </div>
       <div class="err" id="authErr"></div>
       <button class="btn" id="authSubmit">Войти</button>
       <p class="auth-hint" id="authHint"></p>
@@ -54,9 +57,41 @@
     <form id="wdForm" novalidate>
       <label>Номер карты<input class="field" name="card" inputmode="numeric" autocomplete="cc-number" maxlength="23" placeholder="0000 0000 0000 0000" required></label>
       <label>Пароль от аккаунта<input class="field" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+      <label class="check"><input type="checkbox" name="ownCard"><span>Карта оформлена на меня</span></label>
       <div class="err" id="wdErr"></div>
       <button class="btn" id="wdSubmit">Вывести</button>
       <p class="auth-hint">Комиссия платёжки удерживается из суммы. Номер карты мы не сохраняем.</p>
+    </form>
+  </div>
+</dialog>
+<dialog id="rep" aria-labelledby="repTitle">
+  <div class="auth-in">
+    <button class="auth-close" id="repClose" aria-label="Закрыть">✕</button>
+    <div class="auth-h" id="repTitle">Пожаловаться</div>
+    <p class="auth-reason" id="repReason">Что не так с этим долгом? Модератор проверит.</p>
+    <form id="repForm" novalidate>
+      <div class="reasons">
+        <label class="check"><input type="radio" name="reason" value="fake"><span>Выдуманная история, мошенничество</span></label>
+        <label class="check"><input type="radio" name="reason" value="personal"><span>Чужие личные данные</span></label>
+        <label class="check"><input type="radio" name="reason" value="offensive"><span>Оскорбления или угрозы</span></label>
+        <label class="check"><input type="radio" name="reason" value="spam"><span>Реклама или спам</span></label>
+        <label class="check"><input type="radio" name="reason" value="other"><span>Другое</span></label>
+      </div>
+      <textarea class="field small" name="note" maxlength="300" placeholder="Подробности (необязательно)"></textarea>
+      <div class="err" id="repErr"></div>
+      <button class="btn" id="repSubmit">Отправить жалобу</button>
+    </form>
+  </div>
+</dialog>
+<dialog id="delAcc" aria-labelledby="delAccTitle">
+  <div class="auth-in">
+    <button class="auth-close" id="delAccClose" aria-label="Закрыть">✕</button>
+    <div class="auth-h" id="delAccTitle">Удалить аккаунт</div>
+    <p class="auth-reason">Имя, почта и пароль сотрутся, войти будет нельзя. Долги без пожертвований удалятся, остальные — скроются с сайта. Отменить нельзя.</p>
+    <form id="delAccForm" novalidate>
+      <label>Пароль от аккаунта<input class="field" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
+      <div class="err" id="delAccErr"></div>
+      <button class="btn danger" id="delAccSubmit">Удалить навсегда</button>
     </form>
   </div>
 </dialog>

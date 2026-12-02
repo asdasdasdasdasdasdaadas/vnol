@@ -151,9 +151,9 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px; flex-wr
 .helpnote-guest { margin-top: 10px; color: var(--muted); font-size: 13px; }
 
 /* Окно входа */
-dialog#auth, dialog#wd { margin: auto; border: 0; padding: 0; background: var(--card); color: var(--ink); border-radius: 28px; width: min(440px, calc(100% - 32px)); box-shadow: 0 30px 80px -20px rgba(0,0,0,.35); }
-dialog#auth::backdrop, dialog#wd::backdrop { background: rgba(14,15,13,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
-dialog#auth[open], dialog#wd[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
+dialog#auth, dialog#wd, dialog#rep, dialog#delAcc { margin: auto; border: 0; padding: 0; background: var(--card); color: var(--ink); border-radius: 28px; width: min(440px, calc(100% - 32px)); box-shadow: 0 30px 80px -20px rgba(0,0,0,.35); }
+dialog#auth::backdrop, dialog#wd::backdrop, dialog#rep::backdrop, dialog#delAcc::backdrop { background: rgba(14,15,13,.35); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+dialog#auth[open], dialog#wd[open], dialog#rep[open], dialog#delAcc[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .auth-in { padding: 28px clamp(20px, 5vw, 32px) 28px; position: relative; }
 .auth-close { position: absolute; top: 14px; right: 14px; width: 36px; height: 36px; border-radius: 50%; border: 0; background: var(--bg); cursor: pointer; font-size: 18px; color: var(--muted); }
 .auth-close:hover { color: var(--ink); }
@@ -163,10 +163,10 @@ dialog#auth[open], dialog#wd[open] { animation: rise .35s cubic-bezier(.2,.8,.2,
 .tabs { display: grid; grid-template-columns: 1fr 1fr; background: var(--bg); border-radius: 999px; padding: 4px; margin-bottom: 22px; }
 .tabs button { border: 0; background: none; border-radius: 999px; padding: 10px; font-weight: 500; font-size: 15px; color: var(--muted); cursor: pointer; transition: background .2s, color .2s; }
 .tabs button.on { background: var(--card); color: var(--ink); box-shadow: var(--shadow); }
-#authForm, #wdForm { gap: 14px; }
-#authForm .field, #wdForm .field { box-shadow: none; background: var(--bg); }
-#authForm .field:focus, #wdForm .field:focus { box-shadow: 0 0 0 1.5px var(--green); }
-#authForm .btn, #wdForm .btn { height: 54px; }
+#authForm, #wdForm, #repForm, #delAccForm { gap: 14px; }
+#authForm .field, #wdForm .field, #repForm .field, #delAccForm .field { box-shadow: none; background: var(--bg); }
+#authForm .field:focus, #wdForm .field:focus, #repForm .field:focus, #delAccForm .field:focus { box-shadow: 0 0 0 1.5px var(--green); }
+#authForm .btn, #wdForm .btn, #repForm .btn, #delAccForm .btn { height: 54px; }
 .auth-hint { color: var(--muted); font-size: 13px; text-align: center; }
 
 /* Вывод денег автору долга */
@@ -255,6 +255,18 @@ body.on-debt footer .wrap { justify-content: center; }
 .legal ul.req { list-style: none; padding: 20px 24px; background: var(--card); border-radius: 20px; box-shadow: var(--shadow); }
 .legal a { color: var(--green-deep); }
 .form-note { font-size: 13px; color: var(--muted); line-height: 1.5; margin-top: 4px; }
+.checks { display: grid; gap: 8px; }
+.check { display: flex; align-items: flex-start; gap: 10px; font-size: 14px; font-weight: 400; line-height: 1.4; color: var(--ink); cursor: pointer; }
+.check input { width: 18px; height: 18px; margin: 1px 0 0; flex: none; accent-color: var(--green, #1f9d55); }
+.check a { color: inherit; }
+.reasons { display: grid; gap: 10px; }
+.field.small { min-height: 70px; font-size: 15px; }
+.meta .report { display: inline; margin: 0 0 0 2px; padding: 0 0 0 10px; border-left: 1px solid var(--line); text-decoration: none; font-size: 13px; color: #8a8b85; }
+.meta .report:hover { color: #c2412d; }
+.hidden-note { margin: 0 0 8px; padding: 8px 12px; border-radius: 10px; background: #fdecea; color: #a1281b; font-size: 14px; }
+.acc-foot { margin-top: 32px; text-align: center; }
+.acc-foot .linkbtn { color: var(--muted); font-size: 14px; }
+.btn.danger { background: #c0392b; }
 .form-note a { color: inherit; }
 .btn.share-own { display: flex; gap: 9px; margin: 10px auto 0; height: 40px; padding: 0 22px; font-size: 15px; background: var(--green-soft); color: var(--green-deep); }
 .btn.share-own:hover { background: var(--green); color: var(--on-green); filter: none; }

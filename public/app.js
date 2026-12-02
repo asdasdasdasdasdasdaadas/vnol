@@ -62,10 +62,11 @@ function setAuthMode(mode) {
   const reg = mode === 'register';
   $('#authTitle').textContent = reg ? 'Новый аккаунт' : 'С возвращением';
   $('#nameRow').hidden = !reg;
+  $('#regChecks').hidden = !reg;
   $('#authForm').password.autocomplete = reg ? 'new-password' : 'current-password';
   $('#authSubmit').textContent = reg ? 'Создать аккаунт' : 'Войти';
   // статичная строка без пользовательских данных
-  $('#authHint').innerHTML = reg ? 'Пароль — от 8 символов. Регистрируясь, ты принимаешь <a href="/offer" target="_blank">оферту</a> и <a href="/privacy" target="_blank">политику обработки данных</a>.' : '';
+  $('#authHint').innerHTML = reg ? 'Пароль — от 8 символов. Как мы храним данные — в <a href="/privacy" target="_blank">политике</a>.' : '';
   $('#authErr').textContent = '';
   dlg.querySelectorAll('.tabs button').forEach((b) => {
     b.classList.toggle('on', b.dataset.mode === mode);
@@ -98,6 +99,11 @@ $('#authForm').onsubmit = async (e) => {
   if (authMode === 'register' && data.name.length < 2) return ($('#authErr').textContent = 'Как тебя зовут?');
   if (!data.email.includes('@')) return ($('#authErr').textContent = 'Проверь почту');
   if (data.password.length < (authMode === 'register' ? 8 : 1)) return ($('#authErr').textContent = authMode === 'register' ? 'Пароль — от 8 символов' : 'Введи пароль');
+  if (authMode === 'register') {
+    data.consent = f.consent.checked; data.adult = f.adult.checked;
+    if (!data.consent) return ($('#authErr').textContent = 'Нужно согласие на обработку данных');
+    if (!data.adult) return ($('#authErr').textContent = 'Подтверди, что тебе есть 18, и прими оферту');
+  }
   btn.disabled = true;
   try {
     await api(authMode === 'register' ? '/register' : '/login', data);
@@ -117,7 +123,7 @@ function currentRoute() {
   const h = location.hash;
   if (h && h !== '#' && h !== '#/') return h;
   if (/^\/stats\/?$/.test(location.pathname)) return '#/stats';
-  if (/^\/(offer|privacy)\/?$/.test(location.pathname)) return '#/legal';
+  if (/^\/(offer|privacy|consent|consent-public)\/?$/.test(location.pathname)) return '#/legal';
   const m = location.pathname.match(/^\/d\/(\d{1,12})\/?$/);
   return m ? '#/d/' + m[1] : '#/';
 }
@@ -139,7 +145,8 @@ function renderDebt(d, path) {
   document.title = `${d.title} — ${left ? `осталось ${rub(left)} ₽` : 'закрыт'} · в ноль.`;
   view.innerHTML = `<div class="debt">
     ${helpMode && !own && (!entryId || d.id === entryId) ? `<div class="meta helpnote"><span class="ava">1</span><b>${credit > 0 ? `Ты уже помог на ${rub(credit)} ₽ — докинь ещё ${rub(Math.max(minPay, fee - credit))} ₽` : `Помоги ${entryId ? 'этому долгу' : 'любому долгу'} от ${fee} ₽`}</b><span>— и выложишь свой</span></div>`
-      : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><b>${esc(d.author)}</b><span>долг №${d.id}</span></div>`}
+      : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><b>${esc(d.author)}</b><span>долг №${d.id}</span>${me?.admin ? `<button class="linkbtn report" id="modBtn">${d.hidden ? 'Вернуть' : 'Скрыть'}</button>` : own ? '' : '<button class="linkbtn report" id="repBtn" title="Пожаловаться на долг">Пожаловаться</button>'}</div>`}
+    ${d.hidden ? `<p class="hidden-note">${d.hidden === 2 ? 'Долг скрыт по жалобам до проверки модератором.' : d.hidden === 3 ? 'Автор удалил аккаунт.' : 'Долг скрыт модератором.'} Другие его не видят${own ? ', вывод пока недоступен. Вопросы — в поддержку' : ''}.</p>` : ''}
     <div class="amount display">${closed ? '<span class="zero">0</span>' : rub(left)}<span class="cur"> ₽</span></div>
     <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rub(d.amount)} ₽`}</div>
     <div class="bar"><i></i></div>
@@ -163,6 +170,8 @@ function renderDebt(d, path) {
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
 
   if (own) loadPayout(d);
+  if ($('#repBtn')) $('#repBtn').onclick = () => openReport(d);
+  if ($('#modBtn')) $('#modBtn').onclick = () => moderate(d);
   if ($('#ownLogin')) $('#ownLogin').onclick = () => openAuth({ mode: 'login', then: () => renderDebt(d) });
   view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
   $('#nextBtn').onclick = nextDebt;
@@ -223,7 +232,7 @@ async function nextDebt() { renderDebt((await api('/debts/next?after=' + (curren
 async function randomDebt() { renderDebt((await api('/debts/random?exclude=' + (current?.id || 0))).debt, '/'); }
 
 document.addEventListener('keydown', (e) => {
-  if (dlg.open || wdDlg.open || shareDlg.open || !/^#\/(d\/\d+)?$/.test(currentRoute()) || e.target.closest('input,textarea')) return;
+  if (document.querySelector('dialog[open]') || !/^#\/(d\/\d+)?$/.test(currentRoute()) || e.target.closest('input,textarea')) return;
   if (e.key === 'ArrowRight') nextDebt();
   if (['r', 'R', 'к', 'К'].includes(e.key)) randomDebt();
 });
@@ -285,7 +294,7 @@ function openWithdraw(d, p) {
   wdDlg.showModal();
   setTimeout(() => $('#wdForm').card.focus(), 30);
 }
-function closeWithdraw() { if (wdDlg.open) wdDlg.close(); const f = $('#wdForm'); f.card.value = ''; f.password.value = ''; }
+function closeWithdraw() { if (wdDlg.open) wdDlg.close(); const f = $('#wdForm'); f.card.value = ''; f.password.value = ''; f.ownCard.checked = false; }
 $('#wdClose').onclick = closeWithdraw;
 wdDlg.addEventListener('cancel', (e) => { e.preventDefault(); closeWithdraw(); });
 wdDlg.addEventListener('click', (e) => { if (e.target === wdDlg) closeWithdraw(); });
@@ -296,15 +305,46 @@ $('#wdForm').onsubmit = async (e) => {
   const card = f.card.value.replace(/\D/g, '');
   if (card.length < 16) return ($('#wdErr').textContent = 'Проверь номер карты');
   if (!f.password.value) return ($('#wdErr').textContent = 'Введи пароль');
+  if (!f.ownCard.checked) return ($('#wdErr').textContent = 'Выплата возможна только на твою карту');
   btn.disabled = true;
   try {
-    const r = await api(`/debts/${wdDebt.id}/withdraw`, { card, password: f.password.value });
+    const r = await api(`/debts/${wdDebt.id}/withdraw`, { card, password: f.password.value, ownCard: true });
     closeWithdraw();
     toast(`Заявка на вывод ${rub(r.amount)} ₽ создана`);
     if (current && current.id === wdDebt.id) loadPayout(current);
   } catch (err) { $('#wdErr').textContent = err.message; }
   finally { btn.disabled = false; }
 };
+
+/* ---------- Жалоба и модерация ---------- */
+const repDlg = $('#rep');
+let repDebt = null;
+function openReport(d) {
+  repDebt = d;
+  $('#repForm').reset(); $('#repErr').textContent = '';
+  $('#repReason').textContent = `Долг №${d.id} «${d.title}». Что не так? Модератор проверит.`;
+  repDlg.showModal();
+}
+const closeReport = () => { if (repDlg.open) repDlg.close(); };
+$('#repClose').onclick = closeReport;
+repDlg.addEventListener('click', (e) => { if (e.target === repDlg) closeReport(); });
+$('#repForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = e.target, reason = f.reason.value;
+  if (!reason) return ($('#repErr').textContent = 'Выбери причину');
+  $('#repSubmit').disabled = true;
+  try {
+    const r = await api(`/debts/${repDebt.id}/report`, { reason, note: f.note.value });
+    closeReport(); toast(r.already ? 'Ты уже жаловался на этот долг' : 'Спасибо, жалоба отправлена');
+  } catch (err) { $('#repErr').textContent = err.message; }
+  finally { $('#repSubmit').disabled = false; }
+};
+async function moderate(d) {
+  const hide = !d.hidden;
+  if (!confirm(hide ? `Скрыть долг №${d.id} от всех?` : `Вернуть долг №${d.id} и сбросить жалобы?`)) return;
+  try { const r = await api(`/admin/debts/${d.id}/hide`, { hidden: hide }); toast(hide ? 'Долг скрыт' : 'Долг возвращён'); renderDebt(r.debt); }
+  catch (e) { toast(e.message); }
+}
 
 /* ---------- Выложить долг: помощь → форма ---------- */
 async function newView() {
@@ -325,6 +365,7 @@ async function newView() {
   }
   history.replaceState(null, '', '/#/new');
   document.title = 'Выложить долг · в ноль.';
+  document.body.classList.remove('on-debt'); // форма длиннее экрана — футер не прибиваем
   view.innerHTML = `<div class="narrow">
     <div class="steps"><span class="done">1 · Помог ✓</span><span class="on">2 · Долг</span></div>
     <h1 class="page-h display">Твой долг<em>.</em></h1>
@@ -332,16 +373,22 @@ async function newView() {
       <label>Сколько, ₽<input class="field big" name="amount" inputmode="numeric" maxlength="12" placeholder="25 000" required></label>
       <label>Что за долг<input class="field" name="title" maxlength="80" placeholder="Например: кредитка после переезда" required></label>
       <label>История<textarea class="field" name="story" maxlength="1000" placeholder="Коротко и честно: откуда долг и зачем нужна помощь" required></textarea></label>
+      <div class="checks">
+        <label class="check"><input type="checkbox" name="consentPublic"><span>Даю <a href="/consent-public" target="_blank">согласие на публикацию</a> имени и сведений о долге</span></label>
+        <label class="check"><input type="checkbox" name="truth"><span>Мне есть 18, история правдива, долг мой</span></label>
+      </div>
       <div class="err" id="err"></div>
       <button class="btn">Выложить</button>
-      <p class="form-note">Собранное можно вывести на карту через 7 дней после публикации. Публикуя долг, ты принимаешь <a href="/offer" target="_blank">оферту</a> и <a href="/privacy" target="_blank">политику обработки данных</a>.</p>
+      <p class="form-note">Собранное можно вывести на карту через 7 дней после публикации. Условия — в <a href="/offer" target="_blank">оферте</a>.</p>
     </form></div>`;
   const amt = $('[name=amount]');
   amt.oninput = () => { const v = amt.value.replace(/\D/g, '').slice(0, 8); amt.value = v ? rub(Number(v)) : ''; };
   $('#f').onsubmit = async (e) => {
     e.preventDefault();
     const f = e.target;
-    const data = { title: f.title.value, story: f.story.value, amount: Number(f.amount.value.replace(/\D/g, '')) };
+    const data = { title: f.title.value, story: f.story.value, amount: Number(f.amount.value.replace(/\D/g, '')), consentPublic: f.consentPublic.checked, truth: f.truth.checked };
+    if (!data.consentPublic) return ($('#err').textContent = 'Нужно согласие на публикацию — иначе долг не показать');
+    if (!data.truth) return ($('#err').textContent = 'Подтверди, что тебе есть 18 и история правдива');
     try {
       const r = await api('/debts', data);
       await loadMe(); loadStats(); toast('Долг опубликован');
@@ -370,10 +417,30 @@ async function meView() {
         <div class="sum">${d.paid >= d.amount ? '<span class="zero">в ноль.</span>' : rub(d.amount - d.paid) + ' ₽'}</div>
         <div class="bar"><i data-w="${Math.min(100, d.paid / d.amount * 100)}"></i></div>
         ${d.unlockAt > r.now ? `<div class="wd">вывод собранного — через ${daysLeft(d.unlockAt - r.now)}</div>` : d.available > 0 && !d.payoutsOn ? `<div class="wd">${rub(d.available)} ₽ — вывод на карту скоро</div>` : d.available > 0 ? `<div class="wd ready">можно вывести ${rub(d.available)} ₽ →</div>` : ''}
-      </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>`;
+      </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>
+    <div class="acc-foot"><button class="linkbtn" id="delAccBtn">Удалить аккаунт</button></div>`;
   view.querySelectorAll('.bar i[data-w]').forEach((i) => { i.style.width = Number(i.dataset.w) + '%'; });
+  $('#delAccBtn').onclick = () => { $('#delAccErr').textContent = ''; $('#delAcc').showModal(); setTimeout(() => $('#delAccForm').password.focus(), 30); };
   wireBell(view.querySelector('.bell'));
 }
+
+const delAccDlg = $('#delAcc');
+const closeDelAcc = () => { if (delAccDlg.open) delAccDlg.close(); $('#delAccForm').password.value = ''; };
+$('#delAccClose').onclick = closeDelAcc;
+delAccDlg.addEventListener('click', (e) => { if (e.target === delAccDlg) closeDelAcc(); });
+$('#delAccForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const pw = e.target.password.value;
+  if (!pw) return ($('#delAccErr').textContent = 'Введи пароль');
+  $('#delAccSubmit').disabled = true;
+  try {
+    await disablePush().catch(() => {});
+    await api('/account/delete', { password: pw });
+    closeDelAcc(); await loadMe(); loadStats(); toast('Аккаунт удалён');
+    current = null; history.replaceState(null, '', '/'); route();
+  } catch (err) { $('#delAccErr').textContent = err.message; }
+  finally { $('#delAccSubmit').disabled = false; }
+};
 
 /* ---------- Возврат с оплаты ---------- */
 async function paidView(id) {
