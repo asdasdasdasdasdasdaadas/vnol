@@ -45,6 +45,7 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // ---------- База ----------
 const db = new DatabaseSync(process.env.DB_FILE || path.join(__dirname, 'data.db'));
+db.function('ulower', { deterministic: true }, (v) => String(v ?? '').toLowerCase()); // lower() в SQLite не знает кириллицу
 db.exec(`
   PRAGMA journal_mode = WAL;
   PRAGMA foreign_keys = ON;
@@ -834,6 +835,39 @@ async function api(req, res, url) {
   }
 
   // Админка: найти пользователя по почте, выдать право выложить долг, добавить на баланс
+  // Админка: список долгов с почтами авторов и суммами (топ по собранному, новые и т. п.)
+  if (route === 'GET /api/admin/debts') {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    const sort = { paid: 'paid DESC, d.id DESC', new: 'd.id DESC', amount: 'd.amount DESC, d.id DESC', left: '(d.amount - MIN(d.paid, d.amount)) DESC, d.id DESC', last: 'last_at DESC NULLS LAST, d.id DESC' }[url.searchParams.get('sort')] || 'paid DESC, d.id DESC';
+    const status = url.searchParams.get('status') || 'all';
+    const where = [];
+    const args = [];
+    if (status === 'open') where.push('d.paid < d.amount AND d.hidden = 0');
+    else if (status === 'closed') where.push('d.paid >= d.amount');
+    else if (status === 'hidden') where.push('d.hidden != 0');
+    else if (status === 'nocard') where.push('d.card IS NULL AND d.paid < d.amount');
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase().slice(0, 100);
+    if (q) {
+      const id = /^№?\d{1,12}$/.test(q) ? Number(q.replace('№', '')) : 0;
+      where.push('(ulower(u.email) LIKE ? OR ulower(d.title) LIKE ? OR d.id = ?)');
+      args.push(`%${q}%`, `%${q}%`, id);
+    }
+    const rows = db.prepare(`SELECT d.id, d.title, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.hidden, d.card, d.user_id,
+        u.name AS author, u.email,
+        (SELECT COUNT(*) FROM payments p WHERE p.debt_id = d.id) AS payments,
+        (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers,
+        (SELECT MAX(p.created_at) FROM payments p WHERE p.debt_id = d.id) AS last_at,
+        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.debt_id = d.id AND p.created_at > ?) AS day
+      FROM debts d JOIN users u ON u.id = d.user_id
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${sort} LIMIT 200`).all(Date.now() - 864e5, ...args);
+    const dayAgo = Date.now() - 864e5;
+    const sum = db.prepare(`SELECT COUNT(*) AS debts, SUM(paid < amount AND hidden = 0) AS open, SUM(paid >= amount) AS closed,
+      SUM(hidden != 0) AS hidden, SUM(card IS NULL AND paid < amount) AS nocard, COALESCE(SUM(MIN(paid, amount)), 0) AS raisedAll FROM debts`).get();
+    const pay = db.prepare('SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS n, COALESCE(SUM(CASE WHEN created_at > ? THEN amount END), 0) AS day, SUM(created_at > ?) AS dayN FROM payments').get(dayAgo, dayAgo);
+    const users = db.prepare('SELECT COUNT(*) AS c, SUM(created_at > ?) AS day FROM users WHERE deleted_at IS NULL').get(dayAgo);
+    return send(res, 200, { rows, summary: { ...sum, raised: sum.raisedAll, payments: pay.n, raisedDay: pay.day, paymentsDay: pay.dayN || 0, users: users.c, usersDay: users.day || 0 } });
+  }
+
   if (route === 'POST /api/admin/user' || route === 'POST /api/admin/grant' || route === 'POST /api/admin/balance') {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
     const email = String(body.email || '').trim().toLowerCase();

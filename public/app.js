@@ -579,7 +579,20 @@ async function adminView() {
       <button class="btn">Найти</button>
     </form>
     <div class="err" id="admErr"></div>
-    <div id="admUser"></div>`;
+    <div id="admUser"></div>
+    <div class="section-h adm-sec">Сводка</div>
+    <div class="adm-sum" id="admSum0"></div>
+    <div class="section-h adm-sec">Долги</div>
+    <div class="adm-ctl">
+      <div class="adm-chips" id="admSort">
+        <button class="chip on" data-v="paid">Топ по собранному</button><button class="chip" data-v="last">Последние переводы</button><button class="chip" data-v="new">Новые</button><button class="chip" data-v="amount">Большие</button><button class="chip" data-v="left">Больше всего осталось</button>
+      </div>
+      <div class="adm-chips" id="admStatus">
+        <button class="chip on" data-v="all">Все</button><button class="chip" data-v="open">Открытые</button><button class="chip" data-v="closed">Закрытые</button><button class="chip" data-v="hidden">Скрытые</button><button class="chip" data-v="nocard">Без карты</button>
+      </div>
+      <input class="field adm-q" id="admQ" placeholder="Поиск: почта, название или номер долга" autocomplete="off">
+    </div>
+    <div class="adm-list" id="admList"><p class="lead">Загружаем…</p></div>`;
   let email = '';
   const show = (r) => {
     const u = r.user; email = u.email;
@@ -616,6 +629,49 @@ async function adminView() {
     e.preventDefault(); $('#admErr').textContent = ''; $('#admUser').innerHTML = '';
     try { show(await api('/admin/user', { email: e.target.email.value.trim() })); } catch (err) { $('#admErr').textContent = err.message; }
   };
+  // --- список долгов
+  const st = { sort: 'paid', status: 'all', q: '' };
+  const HID = { 1: 'скрыт админом', 2: 'скрыт жалобами', 3: 'автор удалил аккаунт' };
+  const day = (t) => new Date(t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const loadDebts = async () => {
+    const p = new URLSearchParams(st).toString();
+    let r; try { r = await api('/admin/debts?' + p); } catch (e) { $('#admList').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+    const s = r.summary;
+    $('#admSum0').innerHTML = [
+      [`${rub(s.raised)} ₽`, `собрано всего · ${rub(s.payments)} переводов`],
+      [`+${rub(s.raisedDay)} ₽`, `за сутки · ${rub(s.paymentsDay)} переводов`],
+      [rub(s.debts), `долгов · открыто ${rub(s.open || 0)} · закрыто ${rub(s.closed || 0)}`],
+      [rub(s.users), `пользователей · +${rub(s.usersDay)} за сутки`],
+    ].map(([b, t]) => `<div><b>${b}</b><span>${t}</span></div>`).join('');
+    $('#admList').innerHTML = r.rows.length ? r.rows.map((d, i) => {
+      const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
+      return `<div class="adm-debt${d.hidden ? ' is-hidden' : ''}">
+        <div class="adm-n">${i + 1}</div>
+        <div class="adm-main">
+          <a class="adm-t" href="#/d/${d.id}">№${d.id} · ${esc(d.title)}</a>
+          <div class="adm-who"><b>${esc(d.author)}</b> · <button class="linkbtn inline adm-mail" data-e="${esc(d.email)}">${esc(d.email)}</button></div>
+          <div class="bar"><i data-w="${pct}"></i></div>
+          <div class="adm-meta">
+            <span><b>${rub(d.paid)} ₽</b> из ${rub(d.amount)} ₽${left ? ` · осталось ${rub(left)} ₽` : ' · <span class="zero">в ноль.</span>'}</span>
+            <span>${d.helpers} чел. · ${d.payments} перев.${d.day ? ` · <b class="adm-up">+${rub(d.day)} ₽ за сутки</b>` : ''}</span>
+            <span>создан ${day(d.created_at)}${d.last_at ? ` · последний перевод ${day(d.last_at)}` : ''}</span>
+            <span>${d.card ? `карта ${fmtCard(d.card)}` : '<b class="adm-warn">без карты</b>'}${d.hidden ? ` · <b class="adm-warn">${HID[d.hidden] || 'скрыт'}</b>` : ''}</span>
+          </div>
+        </div>
+      </div>`;
+    }).join('') : '<p class="lead">Ничего не нашли</p>';
+    view.querySelectorAll('#admList .bar i[data-w]').forEach((x) => { x.style.width = Number(x.dataset.w) + '%'; });
+    view.querySelectorAll('.adm-mail').forEach((b) => b.onclick = () => {
+      const f = $('#admFind'); f.email.value = b.dataset.e; f.requestSubmit(); window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+  };
+  const chips = (sel, key) => view.querySelectorAll(sel + ' .chip').forEach((c) => c.onclick = () => {
+    view.querySelectorAll(sel + ' .chip').forEach((x) => x.classList.toggle('on', x === c));
+    st[key] = c.dataset.v; loadDebts();
+  });
+  chips('#admSort', 'sort'); chips('#admStatus', 'status');
+  let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
+  loadDebts();
   setTimeout(() => $('#admFind').email.focus(), 30);
 }
 
