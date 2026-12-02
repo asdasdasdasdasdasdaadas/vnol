@@ -14,9 +14,6 @@
 #    --domain vnol.me         домен сайта (A-запись уже должна смотреть на сервер)
 #    --www                    ещё и www.vnol.me с редиректом на основной домен
 #    --email you@mail.com     почта для Let's Encrypt (уведомления о сертификате)
-#    --anore-key an_live_…    API-ключ Anore (пусто = демо-режим)
-#    --anore-secret …         секретный ключ кассы Anore
-#    --anore-shop 1           ID кассы (только для аккаунтного ключа)
 #    --repo URL --branch main откуда брать код, если скрипт запущен не из репозитория
 #    --no-firewall            не трогать ufw
 #    -y                       не задавать вопросов (взять значения из флагов)
@@ -32,7 +29,6 @@ PORT=3000
 REPO=https://github.com/asdasdasdasdasdasdaadas/vnol.git
 BRANCH=main
 DOMAIN="" EMAIL="" WWW=0 FIREWALL=1 YES=0
-ANORE_KEY="" ANORE_SECRET="" ANORE_SHOP=""
 
 c_green=$'\e[32m' c_red=$'\e[31m' c_dim=$'\e[2m' c_off=$'\e[0m'
 say()  { printf '%s▸%s %s\n' "$c_green" "$c_off" "$*"; }
@@ -45,9 +41,6 @@ while [[ $# -gt 0 ]]; do
     --domain) DOMAIN="${2:-}"; shift 2 ;;
     --email) EMAIL="${2:-}"; shift 2 ;;
     --www) WWW=1; shift ;;
-    --anore-key) ANORE_KEY="${2:-}"; shift 2 ;;
-    --anore-secret) ANORE_SECRET="${2:-}"; shift 2 ;;
-    --anore-shop) ANORE_SHOP="${2:-}"; shift 2 ;;
     --repo) REPO="${2:-}"; shift 2 ;;
     --branch) BRANCH="${2:-}"; shift 2 ;;
     --no-firewall) FIREWALL=0; shift ;;
@@ -77,15 +70,8 @@ DOMAIN=${DOMAIN#http://}; DOMAIN=${DOMAIN#https://}; DOMAIN=${DOMAIN%%/*}
 [[ $DOMAIN =~ ^[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || die "Некорректный домен: '$DOMAIN'"
 if [[ $EXISTING_ENV -eq 0 ]]; then
   ask EMAIL "Почта для Let's Encrypt (Enter — пропустить): "
-  ask ANORE_KEY "API-ключ Anore an_test_…/an_live_… (Enter — демо-режим): "
-  [[ -n $ANORE_KEY ]] && ask ANORE_SECRET "Секрет вебхука Anore (Enter — без вебхука; ввод скрыт): " secret
-  [[ -n $ANORE_KEY ]] && ask ANORE_SHOP "ID кассы Anore (Enter — если ключ от кассы): "
 fi
 [[ -z $EMAIL || $EMAIL =~ ^[^[:space:]@]+@[^[:space:]@]+\.[^[:space:]@]+$ ]] || die "Некорректная почта: $EMAIL"
-[[ -z $ANORE_KEY || $ANORE_KEY =~ ^an_(test|live)_[A-Za-z0-9_-]+$ ]] || die "Ключ Anore должен начинаться с an_test_ или an_live_"
-[[ -z $ANORE_SECRET || $ANORE_SECRET =~ ^[^[:space:]\"\'\\\$\`]+$ ]] || die "Секретный ключ содержит недопустимые символы"
-[[ -z $ANORE_SHOP || $ANORE_SHOP =~ ^[0-9]+$ ]] || die "ID кассы — только цифры"
-if [[ -n $ANORE_KEY && -z $ANORE_SECRET ]]; then warn "Секрет вебхука не указан — оплаты будут засчитываться фоновой проверкой (до ~1 минуты)"; fi
 
 say "Домен: $DOMAIN$([[ $WWW -eq 1 ]] && echo " + www")"
 
@@ -156,9 +142,6 @@ PUBLIC_URL=https://$DOMAIN
 TRUST_PROXY=1
 DB_FILE=$DATA_DIR/data.db
 NO_DEMO=1
-ANORE_API_KEY=$ANORE_KEY
-ANORE_SECRET=$ANORE_SECRET
-ANORE_SHOP_ID=$ANORE_SHOP
 EOF
   umask 022
 else
@@ -269,16 +252,13 @@ for _ in $(seq 1 20); do
 done
 curl -fsS "http://127.0.0.1:$PORT/api/stats" >/dev/null || { journalctl -u $APP -n 30 --no-pager; die "Сервис не отвечает"; }
 
-MODE="демо-режим (без оплаты)"
-grep -q '^ANORE_API_KEY=an_test_' "$ENV_FILE" && MODE="Anore, тестовый ключ"
-grep -q '^ANORE_API_KEY=an_live_' "$ENV_FILE" && MODE="Anore, боевой ключ"
 SERVER_IP=$(curl -fsS4 --max-time 5 https://api.ipify.org 2>/dev/null || hostname -I | awk '{print $1}')
 
 trap - ERR
 cat <<EOF
 
 ${c_green}Готово!${c_off}  https://$DOMAIN
-  оплата:     $MODE
+  помощь:     переводом на карту автора + PDF-чек
   код:        $APP_DIR
   база:       $DATA_DIR/data.db   (бэкапы: $DATA_DIR/backups)
   настройки:  $ENV_FILE

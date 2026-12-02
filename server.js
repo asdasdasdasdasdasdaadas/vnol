@@ -1,8 +1,7 @@
 // «в ноль.» — платформа, где люди выкладывают долги, а другие гасят их частями.
 // Без зависимостей: Node 22.5+ (node:http, node:sqlite, node:crypto).
 // Запуск: node server.js  →  http://localhost:3000
-// Оплата — Anore (https://anore.cc/docs). Настройки в .env (см. .env.example).
-// Без ANORE_API_KEY сайт работает в демо-режиме: платёж засчитывается сразу.
+// Деньги сайт не принимает: помощь переводится на карту автора, а засчитывается по PDF-чеку (receipt.js).
 //
 // Принцип безопасности: браузеру не доверяем ничего. Всё, что можно поменять через
 // консоль (суммы, id, права, статусы), сервер проверяет и считает сам.
@@ -24,28 +23,17 @@ const HOST = process.env.HOST || '0.0.0.0';          // на сервере за
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const IS_HTTPS = PUBLIC_URL.startsWith('https://');
 const TRUST_PROXY = process.env.TRUST_PROXY === '1'; // включить, если сайт стоит за nginx / Cloudflare
-const ANORE = {
-  key: process.env.ANORE_API_KEY || '',          // an_test_… или an_live_…
-  secret: process.env.ANORE_SECRET || '',        // SECRET_KEY кассы — проверка подписи вебхуков
-  shopId: process.env.ANORE_SHOP_ID ? Number(process.env.ANORE_SHOP_ID) : undefined,
-  base: process.env.ANORE_BASE || 'https://api.anore.cc/v1',
-};
 const TG = {                                    // уведомления в Telegram-канал (необязательно)
   token: process.env.TG_BOT_TOKEN || '',          // токен бота от @BotFather
   chat: (process.env.TG_CHAT_ID || '').trim(),    // ТОЛЬКО канал: @username или -100…
   api: process.env.TG_API || 'https://api.telegram.org',
 };
-// Выплаты на карту: в демо-режиме работают всегда, с настоящим ключом Anore — только когда PAYOUTS_ENABLED=1
-// (Payout API включает поддержка Anore). До этого авторы видят «вывод скоро».
-const PAYOUTS_ON = process.env.PAYOUTS_ENABLED === '1' || (!process.env.ANORE_API_KEY && process.env.PAYOUTS_ENABLED !== '0');
 const ENTRY_DEBT_ID = Number(process.env.ENTRY_DEBT_ID) || 1; // первая помощь (право выложить свой долг) — этому долгу
 // Какой доле людей вместо долга №ENTRY_DEBT_ID показывать для первой помощи случайный долг (0.5 = половине)
 const ENTRY_RANDOM_SHARE = Math.min(1, Math.max(0, Number(process.env.ENTRY_RANDOM_SHARE ?? 0.5)));
 const POST_FEE = 100;          // минимальная помощь чужому долгу, которая даёт право выложить свой, ₽
 const MIN_PAY = 10;            // минимальный платёж, ₽
-// Оплата: переводом на карту автора + PDF-чек (проверяется автоматически).
-// Старая оплата через Anore и вывод на карту — только если LEGACY_PAY=1 (для тестов).
-const LEGACY_PAY = process.env.LEGACY_PAY === '1';
+// Помощь — переводом на карту автора + PDF-чек (проверяется автоматически)
 const RECEIPT_MAX_DAYS = Number(process.env.RECEIPT_MAX_DAYS) || 3; // чеки старше — не принимаем
 const MAX_RECEIPT = 3 * 1024 * 1024; // размер PDF
 const MAX_DEBT = 10_000_000;   // максимальная сумма долга, ₽
@@ -53,11 +41,6 @@ const MAX_OPEN_DEBTS = 1;      // у одного аккаунта — один 
 const REPORTS_TO_HIDE = Number(process.env.REPORTS_TO_HIDE) || 5; // столько разных жалоб — и долг скрыт до проверки
 const ADMIN_EMAILS = new Set((process.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean));
 const SESSION_TTL = 30 * 864e5;
-const WITHDRAW_DELAY = 7 * 864e5; // вывод собранного открывается через 7 дней после публикации долга
-// Долг №ENTRY_DEBT_ID — без ожидания: вывод открыт сразу
-const unlockAtOf = (d) => (d.id === ENTRY_DEBT_ID ? d.created_at : d.created_at + WITHDRAW_DELAY);
-const MIN_WITHDRAW = 500;         // минимум вывода на карту в Anore, ₽
-const MAX_WITHDRAW = 500_000;     // максимум одной выплаты на карту в Anore, ₽
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
 // ---------- База ----------
@@ -116,21 +99,6 @@ db.exec(`
     used_by_debt INTEGER,                         -- NULL = ещё не использовано
     created_at INTEGER NOT NULL
   );
-  CREATE TABLE IF NOT EXISTS withdrawals (         -- выводы собранных денег автору долга
-    id INTEGER PRIMARY KEY,
-    debt_id INTEGER NOT NULL REFERENCES debts(id),
-    user_id INTEGER NOT NULL REFERENCES users(id),
-    amount INTEGER NOT NULL,
-    card_mask TEXT NOT NULL,                      -- полный номер карты не храним
-    status TEXT NOT NULL DEFAULT 'pending',       -- pending · approved · paid · rejected · failed
-    provider_id TEXT,                             -- id выплаты в Anore (WD-…)
-    fee INTEGER, net INTEGER,
-    error TEXT,
-    checked_at INTEGER NOT NULL DEFAULT 0,
-    created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
-  );
-  CREATE TABLE IF NOT EXISTS webhook_deliveries (id TEXT PRIMARY KEY, created_at INTEGER NOT NULL);
   CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
   CREATE TABLE IF NOT EXISTS guest_links (gid TEXT NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY (gid, user_id)); -- браузер ↔ аккаунты, входившие с него
   CREATE TABLE IF NOT EXISTS consents (           -- журнал согласий (152-ФЗ): кто, на что, какую редакцию, откуда
@@ -241,11 +209,10 @@ const SITE_TITLE = 'в ноль.';
 // ---------- Уведомления в браузере (Web Push) ----------
 const push = createPush({ db, kvGet, kvSet,
   subject: process.env.OPERATOR_EMAIL ? `mailto:${process.env.OPERATOR_EMAIL.trim()}` : (IS_HTTPS ? PUBLIC_URL : 'mailto:admin@vnol.org') });
-try { db.exec('ALTER TABLE debts ADD COLUMN unlock_notified INTEGER NOT NULL DEFAULT 0'); } catch {}
 try { db.exec('ALTER TABLE debts ADD COLUMN card TEXT'); } catch {} // карта автора для переводов (показывается всем)
 // Один раз: напомнить авторам открытых долгов без карты, что её нужно указать
 setTimeout(() => {
-  if (LEGACY_PAY || kvGet('card_push_sent')) return;
+  if (kvGet('card_push_sent')) return;
   kvSet('card_push_sent', String(Date.now()));
   for (const d of db.prepare('SELECT id, user_id FROM debts WHERE card IS NULL AND paid < amount AND hidden = 0').all()) {
     push.notifyUser(d.user_id, { title: 'Укажи карту для переводов', body: 'Теперь помощь приходит прямо на твою карту. Без неё твой долг не получит переводов', url: `/d/${d.id}`, tag: `card-${d.id}` });
@@ -271,11 +238,8 @@ function statsText() {
   const debtsDay = one('SELECT COUNT(*) AS v FROM debts WHERE created_at > ?', day);
   const raised = one('SELECT COALESCE(SUM(amount),0) AS v FROM payments'), raisedDay = one('SELECT COALESCE(SUM(amount),0) AS v FROM payments WHERE created_at > ?', day);
   const paysDay = one('SELECT COUNT(*) AS v FROM payments WHERE created_at > ?', day);
-  const out = one("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE status = 'paid'");
-  const outWait = one("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE status IN ('pending','approved')");
   return `📊 <b>Статистика</b>\n\n👤 Пользователей: <b>${users}</b> (+${usersDay} за сутки)\n📝 Долгов открыто: <b>${open}</b>, закрыто: ${closed} (+${debtsDay} новых)\n` +
-    `💸 Собрано всего: <b>${rubTg(raised)} ₽</b>\n   за сутки: ${rubTg(raisedDay)} ₽ (${paysDay} пополн.)\n` +
-    `🏦 Выведено: ${rubTg(out)} ₽${outWait ? ` · в обработке ${rubTg(outWait)} ₽` : ''}\n💰 Остаток на кассе: ${rubTg(raised - out - outWait)} ₽`;
+    `💸 Собрано переводами всего: <b>${rubTg(raised)} ₽</b>\n   за сутки: ${rubTg(raisedDay)} ₽ (${paysDay} пополн.)`;
 }
 // Сводка раз в день в 21:00 по Москве
 function sendDailyStats(force) {
@@ -304,25 +268,6 @@ function clientIp(req) {
     if (xf) return xf;
   }
   return req.socket.remoteAddress || 'unknown';
-}
-
-// ---------- Anore ----------
-async function anore(method, apiPath, body) {
-  const r = await fetch(ANORE.base + apiPath, {
-    method,
-    headers: { Authorization: `Bearer ${ANORE.key}`, 'Content-Type': 'application/json' },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(15000),
-  });
-  const data = await r.json().catch(() => ({}));
-  if (!r.ok || data.success === false) throw new Error(`Anore ${r.status}: ${JSON.stringify(data).slice(0, 200)}`);
-  return data;
-}
-function verifyAnoreSignature(raw, signature) {
-  if (!ANORE.secret || !signature) return false;
-  const expected = Buffer.from(crypto.createHmac('sha256', ANORE.secret).update(raw).digest('hex'));
-  const got = Buffer.from(String(signature).trim().toLowerCase());
-  return expected.length === got.length && crypto.timingSafeEqual(expected, got);
 }
 
 // Зачисляет оплаченный счёт ровно один раз: деньги на долг + право на публикацию
@@ -383,45 +328,6 @@ function settleInvoice(invId) {
     for (const h of helpers) push.notifyUser(h.user_id, { title: 'Долг закрыт в ноль 🎉', body: `«${d.title}» — ты помог его закрыть`, url: `/d/${d.id}`, tag: `closed-${d.id}` });
   }
 }
-
-// Спрашиваем у Anore статус счёта (не чаще раза в 3 секунды на счёт — так требует Anore)
-async function checkInvoice(inv) {
-  if (!ANORE.key || !inv.provider_id || inv.status !== 'new') return;
-  db.prepare('UPDATE invoices SET checked_at = ? WHERE id = ?').run(Date.now(), inv.id);
-  try {
-    const p = await anore('GET', `/payments/${encodeURIComponent(inv.provider_id)}`);
-    if (p.status === 'paid' && Number(p.rubAmount ?? p.amount) >= inv.amount) settleInvoice(inv.id);
-    else if (p.status === 'expired' || p.status === 'canceled') db.prepare("UPDATE invoices SET status = 'expired' WHERE id = ? AND status = 'new'").run(inv.id);
-  } catch (e) { console.error(`check inv_${inv.id}:`, e.message); }
-}
-
-// Фоновая сверка: раз в минуту проверяем неоплаченные счета.
-// Благодаря ей оплата засчитается, даже если вебхук не настроен и человек закрыл вкладку.
-let reconciling = false;
-async function reconcile() {
-  if (!ANORE.key || reconciling) return;
-  reconciling = true;
-  try {
-    const now = Date.now();
-    // счёт в Anore живёт 4 часа; через 6 часов без оплаты считаем его истёкшим
-    db.prepare("UPDATE invoices SET status = 'expired' WHERE status = 'new' AND created_at < ?").run(now - 6 * 36e5);
-    const due = db.prepare(`SELECT * FROM invoices WHERE status = 'new' AND provider_id IS NOT NULL AND checked_at < ?
-      ORDER BY checked_at LIMIT 20`).all(now - 50e3);
-    for (const inv of due) {
-      await checkInvoice(inv);
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-    const payouts = db.prepare(`SELECT * FROM withdrawals WHERE status IN ('pending','approved') AND provider_id IS NOT NULL
-      AND checked_at < ? ORDER BY checked_at LIMIT 10`).all(now - 5 * 60e3);
-    for (const w of payouts) {
-      db.prepare('UPDATE withdrawals SET checked_at = ? WHERE id = ?').run(Date.now(), w.id);
-      try { const p = await anore('GET', `/payouts/${encodeURIComponent(w.provider_id)}`); setPayoutStatus(w.id, p.status); }
-      catch (e) { console.error(`check wd_${w.id}:`, e.message); }
-      await new Promise((r) => setTimeout(r, 1000));
-    }
-  } finally { reconciling = false; }
-}
-setInterval(() => { reconcile().catch((e) => console.error('reconcile:', e)); }, Number(process.env.RECONCILE_MS) || 60e3).unref();
 
 // Гость помог, потом вошёл или зарегистрировался — привязываем его помощь к аккаунту
 function claimGuest(userId, guestId) {
@@ -543,12 +449,12 @@ const DEBT_SELECT = `
          u.name AS author,
          (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers
   FROM debts d JOIN users u ON u.id = d.user_id`;
-const OPEN = 'd.paid < d.amount AND d.hidden = 0'; // открытые и не скрытые — их видят все
-const FEED = LEGACY_PAY ? '' : ' AND d.card IS NOT NULL'; // в ленте сначала долги, которым можно перевести
+// Показываем только долги с картой для переводов: без неё помочь нельзя. Автор и админ видят свой долг всегда.
+const OPEN = 'd.paid < d.amount AND d.hidden = 0 AND d.card IS NOT NULL';
 const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? AND used_by_debt IS NULL LIMIT 1').get(userId);
 // Если помогать некому (все чужие долги закрыты) — публикация бесплатна
 // Помочь можно только долгу, у которого автор указал карту
-const PAYABLE = LEGACY_PAY ? '' : ' AND card IS NOT NULL';
+const PAYABLE = ' AND card IS NOT NULL';
 const nobodyToHelp = (userId) => !db.prepare(`SELECT 1 FROM debts WHERE paid < amount AND hidden = 0 AND user_id != ?${PAYABLE} LIMIT 1`).get(userId);
 const publicDebt = (id) => db.prepare(`${DEBT_SELECT} WHERE d.id = ?`).get(id);
 // Долг, которому идёт первая помощь (дающая право выложить свой). Если он закрыт или свой — подходит любой.
@@ -571,7 +477,7 @@ function entryDebt(userId, gid) {
 }
 const isAdmin = (user) => !!user && ADMIN_EMAILS.has(db.prepare('SELECT email FROM users WHERE id = ?').get(user.id)?.email);
 // Скрытый долг видят только автор и админ; остальным — «нет такого долга»
-const visibleDebt = (id, user) => { const d = publicDebt(id); return d && (!d.hidden || (user && (d.user_id === user.id || isAdmin(user)))) ? d : null; };
+const visibleDebt = (id, user) => { const d = publicDebt(id); return d && ((!d.hidden && d.card) || (user && (d.user_id === user.id || isAdmin(user)))) ? d : null; };
 // Журнал согласий: что, какую редакцию, когда, с какого IP и браузера
 function logConsent(req, userId, kinds, refId = null) {
   const st = db.prepare('INSERT INTO consents (user_id, kind, version, ref_id, ip, ua, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)');
@@ -588,48 +494,6 @@ function cleanWish(v) {
 const REPORT_REASONS = { fake: 'Выдуманная история / мошенничество', personal: 'Чужие личные данные', offensive: 'Оскорбления или угрозы', spam: 'Реклама или спам', other: 'Другое' };
 const openDebtOf = (userId) => db.prepare('SELECT id FROM debts WHERE user_id = ? AND paid < amount ORDER BY id LIMIT 1').get(userId);
 
-// ---------- Вывод денег автору долга ----------
-// Выводить можно только реально собранное (зачисленные платежи), минус уже выведенное или выводимое
-function payoutInfo(debt) {
-  const collected = db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE debt_id = ?').get(debt.id).s;
-  const reserved = db.prepare("SELECT COALESCE(SUM(amount),0) AS s FROM withdrawals WHERE debt_id = ? AND status IN ('pending','approved','paid')").get(debt.id).s;
-  const withdrawals = db.prepare('SELECT id, amount, card_mask, status, fee, net, created_at FROM withdrawals WHERE debt_id = ? ORDER BY id DESC LIMIT 10').all(debt.id);
-  return {
-    collected, available: Math.max(0, collected - reserved),
-    unlockAt: unlockAtOf(debt), now: Date.now(),
-    min: MIN_WITHDRAW, enabled: PAYOUTS_ON, inProgress: withdrawals.some((w) => w.status === 'pending' || w.status === 'approved'),
-    withdrawals,
-  };
-}
-const PAYOUT_STATUS = { pending: 'pending', created: 'pending', approved: 'approved', processing: 'approved', paid: 'paid', succeeded: 'paid', rejected: 'rejected', failed: 'rejected' };
-function setPayoutStatus(id, raw) {
-  const st = PAYOUT_STATUS[String(raw || '').toLowerCase()];
-  if (!st) return;
-  // из конечных статусов (paid / rejected) не уходим
-  const ch = db.prepare("UPDATE withdrawals SET status = ?, updated_at = ? WHERE id = ? AND status NOT IN ('paid','rejected') AND status != ?").run(st, Date.now(), id, st).changes;
-  if (ch && (st === 'paid' || st === 'rejected')) notifyPayout(id);
-}
-function notifyPayout(id) {
-  const w = db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(id);
-  if (!w) return;
-  const head = { pending: '🏦 Заявка на вывод', approved: '🏦 Вывод принят', paid: '✅ Вывод выплачен', rejected: '❌ Вывод отклонён', failed: '⚠️ Вывод не создан' }[w.status] || 'Вывод';
-  notify(`<b>${head}: ${rubTg(w.amount)} ₽</b>\n${uid(w.user_id)} · долг №${w.debt_id}` +
-    (w.fee ? `\nКомиссия ${rubTg(w.fee)} ₽` : '') + (w.status === 'failed' && w.error ? `\n${tgEsc(w.error.slice(0, 200))}` : ''));
-  if (w.status === 'paid') push.notifyUser(w.user_id, { title: `Выплата пришла: ${rubPush(w.net || w.amount)} ₽`, body: `Деньги отправлены на карту ${w.card_mask}`, url: `/d/${w.debt_id}`, tag: `wd-${w.id}` });
-  if (w.status === 'rejected') push.notifyUser(w.user_id, { title: 'Выплата отклонена', body: 'Деньги снова доступны к выводу — проверь номер карты и попробуй ещё раз', url: `/d/${w.debt_id}`, tag: `wd-${w.id}` });
-}
-// Через 7 дней после публикации — «вывод открыт» (проверяем раз в 10 минут)
-function notifyUnlocks() {
-  if (!PAYOUTS_ON) return; // выплаты ещё не включены — сообщим, когда включат
-  const due = db.prepare('SELECT * FROM debts WHERE unlock_notified = 0 AND (created_at <= ? OR id = ?) LIMIT 50').all(Date.now() - WITHDRAW_DELAY, ENTRY_DEBT_ID);
-  for (const d of due) {
-    db.prepare('UPDATE debts SET unlock_notified = 1 WHERE id = ?').run(d.id);
-    const p = payoutInfo(d);
-    if (p.available >= MIN_WITHDRAW) push.notifyUser(d.user_id, { title: 'Вывод открыт 💸', body: `Можно вывести ${rubPush(p.available)} ₽ на карту`, url: `/d/${d.id}`, tag: `unlock-${d.id}` });
-  }
-}
-setInterval(notifyUnlocks, 10 * 60e3).unref();
-setTimeout(notifyUnlocks, 5000).unref();
 // Счёт на помощь долгу. Помощь от POST_FEE ₽ (или закрытие долга целиком) даёт право выложить свой долг один раз —
 // но только если это долг, который сайт предложил для первой помощи (пока он открыт)
 function newInvoice(user, guestId, d, amount, wish) {
@@ -677,33 +541,6 @@ async function api(req, res, url) {
   let raw = Buffer.alloc(0);
   if (req.method === 'POST') {
     try { raw = await readRaw(req, /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
-  }
-
-  // Вебхук Anore (необязателен — есть фоновая сверка, но с ним оплата засчитывается мгновенно)
-  if (route === 'POST /api/anore/webhook') {
-    if (!verifyAnoreSignature(raw, req.headers['anore-signature'])) return send(res, 401, { error: 'bad signature' });
-    const body = parseJSON(raw);
-    const delivery = cleanText(req.headers['anore-delivery-id'], 200);
-    if (delivery && db.prepare('SELECT 1 FROM webhook_deliveries WHERE id = ?').get(delivery)) return send(res, 200, { ok: true });
-    const event = String(body.event || req.headers['anore-event'] || '');
-    if (event.startsWith('payout.')) {
-      const wm = /^wd_(\d+)$/.exec(String(body.externalId || ''));
-      const w = wm ? db.prepare('SELECT * FROM withdrawals WHERE id = ?').get(Number(wm[1]))
-        : db.prepare('SELECT * FROM withdrawals WHERE provider_id = ?').get(String(body.id || ''));
-      if (w && (!w.provider_id || !body.id || w.provider_id === String(body.id))) {
-        setPayoutStatus(w.id, { 'payout.succeeded': 'paid', 'payout.failed': 'rejected' }[event] || body.status || (event === 'payout.processing' ? 'approved' : ''));
-      }
-      if (delivery) db.prepare('INSERT OR IGNORE INTO webhook_deliveries (id, created_at) VALUES (?, ?)').run(delivery, Date.now());
-      return send(res, 200, { ok: true });
-    }
-    const m = /^inv_(\d+)$/.exec(String(body.orderId || ''));
-    const inv = m && db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(m[1]));
-    if (inv && inv.provider_id && inv.provider_id === String(body.id)) {
-      if (body.event === 'payment.succeeded' && Number(body.rubAmount ?? body.amount) >= inv.amount) settleInvoice(inv.id);
-      if (body.event === 'payment.expired' || body.event === 'payment.canceled') db.prepare("UPDATE invoices SET status = 'expired' WHERE id = ? AND status = 'new'").run(inv.id);
-    }
-    if (delivery) db.prepare('INSERT OR IGNORE INTO webhook_deliveries (id, created_at) VALUES (?, ?)').run(delivery, Date.now());
-    return send(res, 200, { ok: true });
   }
 
   if (req.method === 'POST') {
@@ -768,7 +605,7 @@ async function api(req, res, url) {
   }
 
   if (route === 'GET /api/me') {
-    const cfg = { fee: POST_FEE, minPay: MIN_PAY, legacyPay: LEGACY_PAY };
+    const cfg = { fee: POST_FEE, minPay: MIN_PAY };
     if (!user) {
       let gid = guestIdOf(req);
       if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); } // чтобы выбранный долг не менялся
@@ -793,8 +630,8 @@ async function api(req, res, url) {
     if (body.consentPublic !== true) return send(res, 400, { error: 'Нужно согласие на публикацию данных о долге' });
     if (body.truth !== true) return send(res, 400, { error: 'Подтверди, что тебе есть 18 и история правдива' });
     const card = cleanCard(body.card);
-    if (!LEGACY_PAY && !card) return send(res, 400, { error: 'Проверь номер карты — на неё будут приходить переводы' });
-    if (!LEGACY_PAY && body.cardPublic !== true) return send(res, 400, { error: 'Нужно согласие показывать номер карты на странице долга' });
+    if (!card) return send(res, 400, { error: 'Проверь номер карты — на неё будут приходить переводы' });
+    if (body.cardPublic !== true) return send(res, 400, { error: 'Нужно согласие показывать номер карты на странице долга' });
     const id = tx(() => {
       if (db.prepare('SELECT COUNT(*) AS c FROM debts WHERE user_id = ? AND paid < amount').get(user.id).c >= MAX_OPEN_DEBTS) return -1;
       const fee = unusedFee(user.id);
@@ -805,7 +642,7 @@ async function api(req, res, url) {
     });
     if (id === -1) return send(res, 400, { error: 'У тебя уже есть открытый долг. Новый можно выложить, когда этот закроется (или удали его, пока нет пополнений)' });
     if (!id) return send(res, 402, { error: `Сначала помоги долгу №${entryDebt(user.id)?.id || ''} от ${POST_FEE} ₽`.replace('№ ', '') });
-    logConsent(req, user.id, card ? ['public', 'truth', 'card_public'] : ['public', 'truth'], id);
+    logConsent(req, user.id, ['public', 'truth', 'card_public'], id);
     notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${uid(user.id)}\n${PUBLIC_URL}/d/${id}`);
     return send(res, 200, { id });
   }
@@ -814,9 +651,7 @@ async function api(req, res, url) {
   if (route === 'GET /api/debts/next') {
     const after = toInt(url.searchParams.get('after')) || 0;
     const uid = user ? user.id : 0;
-    const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN}${FEED} AND d.user_id != ? AND d.id > ? ORDER BY d.id LIMIT 1`).get(uid, after)
-      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN}${FEED} AND d.user_id != ? ORDER BY d.id LIMIT 1`).get(uid)
-      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id > ? ORDER BY d.id LIMIT 1`).get(uid, after)
+    const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id > ? ORDER BY d.id LIMIT 1`).get(uid, after)
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? ORDER BY d.id LIMIT 1`).get(uid)
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY d.id LIMIT 1`).get(); // чужих нет — покажем хотя бы свой
     return send(res, 200, { debt: d || null });
@@ -825,8 +660,7 @@ async function api(req, res, url) {
   if (route === 'GET /api/debts/random') {
     const exclude = toInt(url.searchParams.get('exclude')) || 0;
     const uid = user ? user.id : 0;
-    const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN}${FEED} AND d.user_id != ? AND d.id != ? ORDER BY RANDOM() LIMIT 1`).get(uid, exclude)
-      || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id != ? ORDER BY RANDOM() LIMIT 1`).get(uid, exclude)
+    const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id != ? ORDER BY RANDOM() LIMIT 1`).get(uid, exclude)
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? ORDER BY RANDOM() LIMIT 1`).get(uid)
       || db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY RANDOM() LIMIT 1`).get();
     return send(res, 200, { debt: d || null });
@@ -850,7 +684,6 @@ async function api(req, res, url) {
     if (!user) return needAuth();
     const debts = db.prepare(`${DEBT_SELECT} WHERE d.user_id = ? ORDER BY d.id DESC`).all(user.id);
     const given = db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE user_id = ?').get(user.id).s;
-    for (const d of debts) { const p = payoutInfo(d); d.available = p.available; d.unlockAt = p.unlockAt; d.payoutsOn = p.enabled; }
     return send(res, 200, { debts, given, now: Date.now() });
   }
 
@@ -858,62 +691,6 @@ async function api(req, res, url) {
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})$/))) {
     const d = visibleDebt(Number(m[1]), user);
     return d ? send(res, 200, { debt: d }) : send(res, 404, { error: 'Нет такого долга' });
-  }
-
-  // Помочь долгу — можно и без аккаунта. Сейчас — переводом на карту и чеком (см. /receipt ниже).
-  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/pay$/))) {
-    if (!LEGACY_PAY) return send(res, 410, { error: 'Помощь теперь — переводом на карту автора с чеком' });
-    if (limited(`pay:${ip}`, 10, 60e3) || (user && limited(`pay:u${user.id}`, 10, 60e3))) return tooMany(res);
-    let guestId = null;
-    if (!user) {
-      guestId = guestIdOf(req);
-      if (!guestId) { guestId = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', guestId, 365 * 86400)); }
-    }
-    const since = Date.now() - 4 * 36e5;
-    const pending = user
-      ? db.prepare("SELECT COUNT(*) AS c FROM invoices WHERE user_id = ? AND status = 'new' AND created_at > ?").get(user.id, since).c
-      : db.prepare("SELECT COUNT(*) AS c FROM invoices WHERE guest_id = ? AND status = 'new' AND created_at > ?").get(guestId, since).c;
-    if (pending >= 5) return send(res, 429, { error: 'Уже есть 5 неоплаченных счетов — оплати их или подожди' });
-
-    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
-    if (!d || d.hidden) return send(res, 404, { error: 'Нет такого долга' });
-    if ((user && d.user_id === user.id) || (!user && db.prepare('SELECT 1 FROM guest_links WHERE gid = ? AND user_id = ?').get(guestId, d.user_id))) {
-      return send(res, 400, { error: 'Свой долг пополнить нельзя' });
-    }
-    const left = d.amount - d.paid;
-    if (left <= 0) return send(res, 400, { error: 'Этот долг уже в ноль' });
-    const asked = toInt(body.amount);
-    if (!(asked >= MIN_PAY)) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
-    const amount = Math.min(asked, left);
-    const w = cleanWish(body.wish);
-    if (w.error) return send(res, 400, { error: w.error });
-    const invId = newInvoice(user, guestId, d, amount, w.wish);
-
-    if (!ANORE.key) { // демо-режим
-      settleInvoice(invId);
-      const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
-      return send(res, 200, { debt: publicDebt(d.id), paid: amount, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
-    }
-    try {
-      const p = await anore('POST', '/payments', {
-        amount,
-        currency: 'RUB',
-        orderId: `inv_${invId}`,
-        ...(ANORE.shopId ? { shopId: ANORE.shopId } : {}),
-        successurl: `${PUBLIC_URL}/paid/${invId}`,
-        failurl: `${PUBLIC_URL}/paid/${invId}`,
-        getbackurl: `${PUBLIC_URL}/`,
-        // callbackUrl не передаём: Anore разрешает задавать адрес вебхука только в кабинете
-        // (кабинет → Вебхуки → https://<домен>/api/anore/webhook)
-      });
-      if (typeof p.paymentUrl !== 'string' || !/^https?:\/\//.test(p.paymentUrl)) throw new Error('bad paymentUrl');
-      db.prepare('UPDATE invoices SET provider_id = ? WHERE id = ?').run(String(p.id), invId);
-      return send(res, 200, { paymentUrl: p.paymentUrl, invoice: invId });
-    } catch (e) {
-      console.error(e);
-      db.prepare("UPDATE invoices SET status = 'failed' WHERE id = ?").run(invId);
-      return send(res, 502, { error: 'Платёжка сейчас недоступна, попробуй позже' });
-    }
   }
 
   // Чек о переводе на карту автора (PDF). Проверяется сразу; прошёл — помощь засчитана.
@@ -1001,69 +778,6 @@ async function api(req, res, url) {
     return send(res, 200, { ok: true });
   }
 
-  // Вывод: состояние — только автору долга
-  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/payout$/))) {
-    if (!user) return needAuth();
-    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
-    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
-    return send(res, 200, payoutInfo(d));
-  }
-
-  // Вывод: заявка на карту. Пароль спрашиваем ещё раз — на случай угнанной сессии.
-  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/withdraw$/))) {
-    if (!user) return needAuth();
-    if (limited(`wd:${user.id}`, 5, 36e5) || limited(`wd:${ip}`, 10, 36e5)) return tooMany(res);
-    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
-    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
-    const u = db.prepare('SELECT pass FROM users WHERE id = ?').get(user.id);
-    const pw = typeof body.password === 'string' ? body.password.slice(0, 128) : '';
-    if (!LEGACY_PAY) return send(res, 410, { error: 'Вывода больше нет — переводы приходят прямо на карту автора' });
-    if (!PAYOUTS_ON) return send(res, 503, { error: 'Вывод на карту скоро заработает — деньги закреплены за твоим долгом' });
-    if (!checkPassword(pw, u.pass)) return send(res, 403, { error: 'Неверный пароль' });
-    if (d.hidden) return send(res, 403, { error: 'Долг скрыт до проверки — вывод пока недоступен. Напиши в поддержку' });
-    if (body.ownCard !== true) return send(res, 400, { error: 'Подтверди, что карта оформлена на тебя' });
-    if (Date.now() < unlockAtOf(d)) return send(res, 400, { error: 'Вывод ещё не открыт', unlockAt: unlockAtOf(d) });
-    const card = String(body.card ?? '').replace(/[\s-]/g, '');
-    if (!/^\d{16,19}$/.test(card) || !luhn(card)) return send(res, 400, { error: 'Проверь номер карты' });
-
-    const wid = tx(() => {
-      const p = payoutInfo(d);
-      if (p.inProgress) return { error: 'Предыдущий вывод ещё обрабатывается' };
-      if (p.available < MIN_WITHDRAW) return { error: `Вывести можно от ${MIN_WITHDRAW} ₽` };
-      const amount = Math.min(p.available, MAX_WITHDRAW);
-      const r = db.prepare('INSERT INTO withdrawals (debt_id, user_id, amount, card_mask, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(d.id, user.id, amount, '•••• ' + card.slice(-4), Date.now(), Date.now());
-      return { id: Number(r.lastInsertRowid), amount };
-    });
-    if (wid.error) return send(res, 400, { error: wid.error });
-    logConsent(req, user.id, ['own_card'], wid.id);
-
-    if (!ANORE.key) { // демо-режим: «выплата» проходит сразу
-      db.prepare("UPDATE withdrawals SET status = 'paid', fee = 0, net = amount, updated_at = ? WHERE id = ?").run(Date.now(), wid.id);
-      notifyPayout(wid.id);
-      return send(res, 200, { ok: true, amount: wid.amount, ...payoutInfo(d) });
-    }
-    try {
-      const p = await anore('POST', '/payouts', {
-        amount: wid.amount, method: 'card', address: card, externalId: `wd_${wid.id}`,
-        ...(ANORE.shopId ? { shopId: ANORE.shopId } : {}),
-      });
-      db.prepare('UPDATE withdrawals SET provider_id = ?, fee = ?, net = ?, updated_at = ? WHERE id = ?')
-        .run(String(p.id || ''), toInt(p.fee) || null, toInt(p.netRub) || null, Date.now(), wid.id);
-      notifyPayout(wid.id);
-      setPayoutStatus(wid.id, p.status);
-      return send(res, 200, { ok: true, amount: wid.amount, ...payoutInfo(d) });
-    } catch (e) {
-      console.error(`payout wd_${wid.id}:`, e.message);
-      const msg = /\b403\b/.test(e.message) ? 'Выплаты пока не включены — напиши в поддержку сайта'
-        : /\b503\b/.test(e.message) ? 'Выплаты временно недоступны, попробуй позже'
-        : /\b400\b/.test(e.message) ? 'Платёжка не приняла заявку — проверь номер карты' : 'Не получилось создать выплату, попробуй позже';
-      db.prepare("UPDATE withdrawals SET status = 'failed', error = ?, updated_at = ? WHERE id = ?").run(e.message.slice(0, 300), Date.now(), wid.id);
-      notifyPayout(wid.id);
-      return send(res, 502, { error: msg });
-    }
-  }
-
   // Пожелания к долгу (без имён — только текст, сумма и время)
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/wishes$/))) {
     const d = visibleDebt(Number(m[1]), user);
@@ -1126,11 +840,6 @@ async function api(req, res, url) {
     const r = tx(() => {
       const debts = db.prepare('SELECT * FROM debts WHERE user_id = ?').all(user.id);
       for (const d of debts) {
-        const p = payoutInfo(d);
-        if (p.inProgress) return { error: `По долгу №${d.id} идёт выплата — дождись её` };
-        if (PAYOUTS_ON && p.available >= MIN_WITHDRAW) return { error: `На долге №${d.id} есть ${rubFmt(p.available)} ₽ — сначала выведи их` };
-      }
-      for (const d of debts) {
         if (db.prepare('SELECT 1 FROM payments WHERE debt_id = ? LIMIT 1').get(d.id)) {
           db.prepare('UPDATE debts SET hidden = 3 WHERE id = ?').run(d.id);
         } else {
@@ -1149,19 +858,6 @@ async function api(req, res, url) {
     addCookie(res, cookie('sid', '', 0));
     notify(`👋 <b>Аккаунт удалён</b>: ${uid(user.id)}`);
     return send(res, 200, { ok: true });
-  }
-
-  // Статус счёта — только своего (по аккаунту или по метке гостя)
-  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/invoices\/(\d{1,12})$/))) {
-    let inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(Number(m[1]));
-    const gid = guestIdOf(req);
-    const mine = inv && ((user && inv.user_id === user.id) || (gid && inv.guest_id === gid));
-    if (!mine) return send(res, 404, { error: 'Нет такого платежа' });
-    if (inv.status === 'new' && Date.now() - inv.checked_at >= 3000) {
-      await checkInvoice(inv);
-      inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(inv.id);
-    }
-    return send(res, 200, { status: inv.status, amount: inv.amount, earnedPost: earnedBy(inv), credit: creditOf(inv.user_id, inv.guest_id), guest: !inv.user_id, debt: publicDebt(inv.debt_id) });
   }
 
   send(res, 404, { error: 'Не найдено' });
@@ -1265,8 +961,6 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
       description: `Вместе собрали ${rubFmt(st.raised)} ₽ за ${st.donations} пожертвований. ${st.debtsClosed} долгов закрыто в ноль.` });
     body = `<section class="seo-pre"><h1 class="page-h display">Вместе собрали ${rubFmt(st.raised)} ₽</h1>
 <p class="lead">${st.donations} пожертвований · ${st.helpers} человек помогли · ${st.debtsClosed} долгов закрыто в ноль</p></section>`;
-  } else if (p.startsWith('/paid/')) {
-    head = seoHead({ title: 'Проверяем оплату — в ноль.', description: SITE_DESC, pathName: '/', noindex: true });
   } else {
     status = 404;
     head = seoHead({ title: 'Страница не найдена — в ноль.', description: SITE_DESC, pathName: '/', noindex: true });
@@ -1279,11 +973,11 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
 
 function robots(res) {
   res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
-  res.end(`User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /paid/\n\nSitemap: ${PUBLIC_URL}/sitemap.xml\n`);
+  res.end(`User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: ${PUBLIC_URL}/sitemap.xml\n`);
 }
 function sitemap(res) {
   const day = (t) => new Date(t).toISOString().slice(0, 10);
-  const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts WHERE hidden = 0 ORDER BY id DESC LIMIT 45000').all();
+  const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts WHERE hidden = 0 AND card IS NOT NULL ORDER BY id DESC LIMIT 45000').all();
   const urls = [`<url><loc>${PUBLIC_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
     `<url><loc>${PUBLIC_URL}/stats</loc><changefreq>daily</changefreq><priority>0.6</priority></url>`,
     `<url><loc>${PUBLIC_URL}/offer</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`,
@@ -1323,7 +1017,7 @@ if (db.prepare('SELECT COUNT(*) AS c FROM debts').get().c === 0 && process.env.N
   ];
   demo.forEach(([name, title, story, amount, paid], i) => {
     const u = db.prepare('INSERT INTO users (name, email, pass, created_at) VALUES (?, ?, ?, ?)').run(name, `demo${i}@vnol.local`, hashPassword(crypto.randomUUID()), Date.now());
-    db.prepare('INSERT INTO debts (user_id, title, story, amount, paid, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(u.lastInsertRowid, title, story, amount, paid, Date.now() - (demo.length - i) * 864e5);
+    db.prepare('INSERT INTO debts (user_id, title, story, amount, paid, card, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(u.lastInsertRowid, title, story, amount, paid, '4111111111111111', Date.now() - (demo.length - i) * 864e5); // тестовая карта
   });
 }
 
@@ -1338,4 +1032,4 @@ const server = http.createServer((req, res) => {
 server.headersTimeout = 15000;
 server.requestTimeout = 20000;
 if (!operator().email) console.error('оферта/политика: не заполнены реквизиты OPERATOR_NAME / OPERATOR_INN / OPERATOR_EMAIL — см. .env.example');
-server.listen(PORT, HOST, () => console.log(`в ноль. → http://localhost:${PORT} · оплата: ${ANORE.key ? (ANORE.key.startsWith('an_test_') ? 'Anore (тест)' : 'Anore') : 'демо-режим'}`));
+server.listen(PORT, HOST, () => console.log(`в ноль. → http://localhost:${PORT} · помощь: переводом на карту + PDF-чек`));

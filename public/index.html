@@ -81,21 +81,6 @@
   </div>
 </dialog>
 
-<dialog id="wd" aria-labelledby="wdTitle">
-  <div class="auth-in">
-    <button class="auth-close" id="wdClose" aria-label="Закрыть">✕</button>
-    <div class="auth-h" id="wdTitle">Вывод на карту</div>
-    <p class="auth-reason" id="wdReason"></p>
-    <form id="wdForm" novalidate>
-      <label>Номер карты<input class="field" name="card" inputmode="numeric" autocomplete="cc-number" maxlength="23" placeholder="0000 0000 0000 0000" required></label>
-      <label>Пароль от аккаунта<input class="field" name="password" type="password" autocomplete="current-password" maxlength="128" required></label>
-      <label class="check"><input type="checkbox" name="ownCard"><span>Карта оформлена на меня</span></label>
-      <div class="err" id="wdErr"></div>
-      <button class="btn" id="wdSubmit">Вывести</button>
-      <p class="auth-hint">Комиссия платёжки удерживается из суммы. Номер карты мы не сохраняем.</p>
-    </form>
-  </div>
-</dialog>
 <dialog id="rep" aria-labelledby="repTitle">
   <div class="auth-in">
     <button class="auth-close" id="repClose" aria-label="Закрыть">✕</button>

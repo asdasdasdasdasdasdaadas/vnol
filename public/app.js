@@ -41,13 +41,12 @@ function toast(msg) {
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 3200);
 }
 
-let legacyPay = false;
 const fmtCard = (c) => String(c || '').replace(/(\d{4})(?=\d)/g, '$1 ');
 let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; legacyPay = !!r.legacyPay; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || [];
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || [];
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   nav.innerHTML = me
@@ -141,7 +140,6 @@ function currentRoute() {
 // path — какой адрес показать: '/d/<id>' (по умолчанию) или '/' для ленты, чтобы обновление страницы давало новый случайный долг
 function renderDebt(d, path) {
   current = d;
-  clearInterval(cdTimer);
   if (!d) {
     view.innerHTML = `<div class="empty"><h1 class="page-h display">Все долги <em>в ноль.</em></h1>
       <p class="lead">Открытых долгов нет. Можно выложить свой.</p><a class="btn" href="#/new">Выложить долг</a></div>`;
@@ -164,8 +162,8 @@ function renderDebt(d, path) {
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
     <div class="wishes" id="wishes" hidden></div>
-    ${own || ownGuest || closed || (!legacyPay && !d.card) ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
-    ${ownGuest ? `<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы ${legacyPay ? 'вывести собранное' : 'управлять долгом'}.</p>` : own ? '<div id="payoutBox"></div>' : closed ? '' : !legacyPay && !d.card ? '<p class="nocard">Автор ещё не указал карту для переводов — помочь этому долгу пока нельзя.</p>' : `
+    ${own || ownGuest || closed || !d.card ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
+    ${ownGuest ? `<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы управлять долгом.</p>` : own ? '<div id="payoutBox"></div>' : closed ? '' : !d.card ? '<p class="nocard">Автор ещё не указал карту для переводов — помочь этому долгу пока нельзя.</p>' : `
     <div class="pay">
       ${[...new Set([...(helpMode && credit > 0 && credit < fee ? [Math.max(minPay, fee - credit)] : []), 100, 500, 1000])].filter((v) => v <= left).slice(0, 3).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
       <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
@@ -223,22 +221,8 @@ async function deleteDebt(d) {
 // Помочь можно и без входа
 async function pay() {
   const amount = Number($('#sum').value);
-  if (!legacyPay) {
-    if (amount && amount < minPay) return toast(`Минимум ${minPay} ₽`);
-    return openXfer(current, amount);
-  }
-  if (!amount) return toast('Выбери сумму');
-  if (amount < minPay) return toast(`Минимум ${minPay} ₽`);
-  const btn = $('#payBtn'); btn.disabled = true;
-  try {
-    const wish = ($('#wish')?.value || '').trim();
-    const r = await api(`/debts/${current.id}/pay`, wish ? { amount, wish } : { amount });
-    if (r.paymentUrl) { // настоящая оплата через Anore
-      store.set('helpFlow', helpMode ? '1' : '');
-      location.href = r.paymentUrl; return;
-    }
-    afterPaid({ debt: r.debt, amount: r.paid, earnedPost: r.earnedPost, guest: r.guest });
-  } catch (e) { toast(e.message); btn.disabled = false; }
+  if (amount && amount < minPay) return toast(`Минимум ${minPay} ₽`);
+  return openXfer(current, amount);
 }
 
 async function afterPaid({ debt, amount, earnedPost, guest, help = helpMode }) {
@@ -346,25 +330,17 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ---------- Вывод собранного автору долга ---------- */
-let cdTimer = null;
-const WD_STATUS = { pending: 'в обработке', approved: 'принят в работу', paid: 'выплачено ✓', rejected: 'отклонён, деньги вернулись на баланс', failed: 'не создан' };
-const pad2 = (n) => String(n).padStart(2, '0');
-function fmtLeft(ms) {
-  const t = Math.ceil(ms / 1000), d = Math.floor(t / 86400);
-  return `${d ? d + ' д ' : ''}${pad2(Math.floor(t % 86400 / 3600))}:${pad2(Math.floor(t % 3600 / 60))}:${pad2(t % 60)}`;
-}
-const daysLeft = (ms) => { const n = Math.max(1, Math.ceil(ms / 864e5)); return `${n} ${plural(n, 'день', 'дня', 'дней')}`; };
-
 const OWN_ACTIONS = (d) => `<div class="own-actions"><button class="btn ghost share-own" id="shareOwn"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>${d.paid > 0 ? 'Поделиться успехом' : 'Поделиться долгом'} в Threads / Instagram</button>${BELL_HTML}${d.paid === 0 ? '<button class="btn ghost bell del" type="button" id="delBtn" title="Удалить долг (пока нет пополнений)" aria-label="Удалить долг"><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6M6 6l.7 10h6.6L14 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>' : ''}</div>`;
 function wireOwnActions(d, box) {
   $('#shareOwn').onclick = () => openShare({ kind: d.paid > 0 ? 'own' : 'new', debt: d });
   wireBell(box.querySelector('.bell:not(.del)'));
   if ($('#delBtn')) $('#delBtn').onclick = () => deleteDebt(d);
 }
+// Свой долг: карта для переводов и действия
 async function loadPayout(d) {
   const box = $('#payoutBox');
   if (!box) return;
-  if (!legacyPay) { // помощь приходит переводами прямо на карту автора
+  {
     box.innerHTML = `<div class="payout">
         <div class="card-box"><span>${d.card ? `Переводы приходят на карту <b>•••• ${esc(d.card.slice(-4))}</b>` : '<b>Укажи карту</b> — без неё помочь твоему долгу нельзя'}</span>
         <button class="btn${d.card ? ' ghost' : ''}" id="cardBtn">${d.card ? 'Сменить карту' : 'Указать карту'}</button></div>
@@ -373,39 +349,7 @@ async function loadPayout(d) {
       ${OWN_ACTIONS(d)}`;
     $('#cardBtn').onclick = () => openCard(d);
     wireOwnActions(d, box);
-    return;
   }
-  let p;
-  try { p = await api(`/debts/${d.id}/payout`); } catch { box.innerHTML = '<p class="mine">Это твой долг. Поделись ссылкой — так закроется быстрее.</p>'; return; }
-  if (!box.isConnected || current !== d) return;
-  const skew = Date.now() - p.now; // поправка на часы устройства — время считает сервер
-  const last = p.withdrawals[0];
-  box.innerHTML = `<div class="payout">
-      <div class="nums"><span><b>${rub(p.collected)} ₽</b>собрано</span><span><b>${rub(p.available)} ₽</b>можно вывести</span></div>
-      <button class="btn" id="wdBtn" disabled></button>
-    </div>
-    <p class="payout-note">${last ? `Последний вывод: ${rub(last.amount)} ₽ на ${esc(last.card_mask)} — ${WD_STATUS[last.status] || esc(last.status)}`
-      : !p.enabled ? 'Собранное закреплено за твоим долгом. Вывод на карту скоро заработает — кнопка станет активной сама.'
-      : ''}</p>
-    <div class="own-actions"><button class="btn ghost share-own" id="shareOwn"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>${d.paid > 0 ? 'Поделиться успехом' : 'Поделиться долгом'} в Threads / Instagram</button>${BELL_HTML}${d.paid === 0 ? '<button class="btn ghost bell del" type="button" id="delBtn" title="Удалить долг (пока нет пополнений)" aria-label="Удалить долг"><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6M6 6l.7 10h6.6L14 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>' : ''}</div>`;
-  $('#shareOwn').onclick = () => openShare({ kind: d.paid > 0 ? 'own' : 'new', debt: d });
-  wireBell(box.querySelector('.bell:not(.del)'));
-  if ($('#delBtn')) $('#delBtn').onclick = () => deleteDebt(d);
-  const btn = $('#wdBtn');
-  clearInterval(cdTimer);
-  const tick = () => {
-    if (!btn.isConnected) return clearInterval(cdTimer);
-    const left = p.unlockAt - (Date.now() - skew);
-    if (left > 0) { btn.className = 'btn wait'; btn.disabled = true; btn.textContent = `Вывод через ${fmtLeft(left)}`; return; }
-    clearInterval(cdTimer);
-    btn.className = 'btn';
-    if (!p.enabled) { btn.className = 'btn wait'; btn.disabled = true; btn.textContent = 'Вывод скоро'; }
-    else if (p.inProgress) { btn.disabled = true; btn.textContent = 'Вывод обрабатывается'; }
-    else if (p.available < p.min) { btn.disabled = true; btn.textContent = `Вывод от ${rub(p.min)} ₽`; }
-    else { btn.disabled = false; btn.textContent = `Вывести ${rub(p.available)} ₽`; btn.onclick = () => openWithdraw(d, p); }
-  };
-  tick();
-  cdTimer = setInterval(tick, 1000);
 }
 
 /* ---------- Перевод на карту автора + PDF-чек ---------- */
@@ -501,39 +445,6 @@ $('#cardForm').onsubmit = async (e) => {
   finally { btn.disabled = false; }
 };
 
-const wdDlg = $('#wd');
-let wdDebt = null;
-function openWithdraw(d, p) {
-  wdDebt = d;
-  const sum = Math.min(p.available, 500000);
-  $('#wdReason').textContent = `${rub(sum)} ₽ уйдут на твою карту. Статус выплаты появится на странице долга.`;
-  $('#wdSubmit').textContent = `Вывести ${rub(sum)} ₽`;
-  $('#wdErr').textContent = '';
-  wdDlg.showModal();
-  setTimeout(() => $('#wdForm').card.focus(), 30);
-}
-function closeWithdraw() { if (wdDlg.open) wdDlg.close(); const f = $('#wdForm'); f.card.value = ''; f.password.value = ''; f.ownCard.checked = false; }
-$('#wdClose').onclick = closeWithdraw;
-wdDlg.addEventListener('cancel', (e) => { e.preventDefault(); closeWithdraw(); });
-wdDlg.addEventListener('click', (e) => { if (e.target === wdDlg) closeWithdraw(); });
-$('#wdForm').card.oninput = (e) => { const v = e.target.value.replace(/\D/g, '').slice(0, 19); e.target.value = v.replace(/(\d{4})(?=\d)/g, '$1 '); };
-$('#wdForm').onsubmit = async (e) => {
-  e.preventDefault();
-  const f = e.target, btn = $('#wdSubmit');
-  const card = f.card.value.replace(/\D/g, '');
-  if (card.length < 16) return ($('#wdErr').textContent = 'Проверь номер карты');
-  if (!f.password.value) return ($('#wdErr').textContent = 'Введи пароль');
-  if (!f.ownCard.checked) return ($('#wdErr').textContent = 'Выплата возможна только на твою карту');
-  btn.disabled = true;
-  try {
-    const r = await api(`/debts/${wdDebt.id}/withdraw`, { card, password: f.password.value, ownCard: true });
-    closeWithdraw();
-    toast(`Заявка на вывод ${rub(r.amount)} ₽ создана`);
-    if (current && current.id === wdDebt.id) loadPayout(current);
-  } catch (err) { $('#wdErr').textContent = err.message; }
-  finally { btn.disabled = false; }
-};
-
 /* ---------- Жалоба и модерация ---------- */
 const repDlg = $('#rep');
 let repDebt = null;
@@ -591,15 +502,15 @@ async function newView() {
       <label>Сколько, ₽<input class="field big" name="amount" inputmode="numeric" maxlength="12" placeholder="25 000" required></label>
       <label>Что за долг<input class="field" name="title" maxlength="80" placeholder="Например: кредитка после переезда" required></label>
       <label>История<textarea class="field" name="story" maxlength="1000" placeholder="Коротко и честно: откуда долг и зачем нужна помощь" required></textarea></label>
-      ${legacyPay ? '' : '<label>Карта для переводов<input class="field" name="card" inputmode="numeric" autocomplete="cc-number" maxlength="23" placeholder="0000 0000 0000 0000" required></label>'}
+      ${'<label>Карта для переводов<input class="field" name="card" inputmode="numeric" autocomplete="cc-number" maxlength="23" placeholder="0000 0000 0000 0000" required></label>'}
       <div class="checks">
         <label class="check"><input type="checkbox" name="consentPublic"><span>Даю <a href="/consent-public" target="_blank">согласие на публикацию</a> имени и сведений о долге</span></label>
         <label class="check"><input type="checkbox" name="truth"><span>Мне есть 18, история правдива, долг мой</span></label>
-        ${legacyPay ? '' : '<label class="check"><input type="checkbox" name="cardPublic"><span>Согласен, чтобы номер карты был виден на странице долга</span></label>'}
+        ${'<label class="check"><input type="checkbox" name="cardPublic"><span>Согласен, чтобы номер карты был виден на странице долга</span></label>'}
       </div>
       <div class="err" id="err"></div>
       <button class="btn">Выложить</button>
-      <p class="form-note">${legacyPay ? 'Собранное можно вывести на карту через 7 дней после публикации.' : 'Помощь приходит переводами прямо на твою карту — сайт деньги не принимает. Каждый перевод засчитывается по чеку.'} Условия — в <a href="/offer" target="_blank">оферте</a>.</p>
+      <p class="form-note">Помощь приходит переводами прямо на твою карту — сайт деньги не принимает. Каждый перевод засчитывается по чеку. Условия — в <a href="/offer" target="_blank">оферте</a>.</p>
     </form></div>`;
   const amt = $('[name=amount]');
   amt.oninput = () => { const v = amt.value.replace(/\D/g, '').slice(0, 8); amt.value = v ? rub(Number(v)) : ''; };
@@ -608,13 +519,13 @@ async function newView() {
     e.preventDefault();
     const f = e.target;
     const data = { title: f.title.value, story: f.story.value, amount: Number(f.amount.value.replace(/\D/g, '')), consentPublic: f.consentPublic.checked, truth: f.truth.checked };
-    if (!legacyPay) {
+    {
       data.card = f.card.value.replace(/\D/g, ''); data.cardPublic = f.cardPublic.checked;
       if (data.card.length < 16) return ($('#err').textContent = 'Укажи карту — на неё будут приходить переводы');
     }
     if (!data.consentPublic) return ($('#err').textContent = 'Нужно согласие на публикацию — иначе долг не показать');
     if (!data.truth) return ($('#err').textContent = 'Подтверди, что тебе есть 18 и история правдива');
-    if (!legacyPay && !data.cardPublic) return ($('#err').textContent = 'Без согласия номер карты не показать — а значит, и перевести не получится');
+    if (!data.cardPublic) return ($('#err').textContent = 'Без согласия номер карты не показать — а значит, и перевести не получится');
     try {
       const r = await api('/debts', data);
       await loadMe(); loadStats(); toast('Долг опубликован');
@@ -642,7 +553,7 @@ async function meView() {
         <h3>${esc(d.title)}</h3>
         <div class="sum">${d.paid >= d.amount ? '<span class="zero">в ноль.</span>' : rub(d.amount - d.paid) + ' ₽'}</div>
         <div class="bar"><i data-w="${Math.min(100, d.paid / d.amount * 100)}"></i></div>
-        ${!legacyPay ? (d.card || d.paid >= d.amount ? '' : '<div class="wd ready">укажи карту для переводов →</div>') : d.unlockAt > r.now ? `<div class="wd">вывод собранного — через ${daysLeft(d.unlockAt - r.now)}</div>` : d.available > 0 && !d.payoutsOn ? `<div class="wd">${rub(d.available)} ₽ — вывод на карту скоро</div>` : d.available > 0 ? `<div class="wd ready">можно вывести ${rub(d.available)} ₽ →</div>` : ''}
+        ${d.card || d.paid >= d.amount ? '' : '<div class="wd ready">укажи карту для переводов →</div>'}
       </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>
     <div class="acc-foot"><button class="linkbtn" id="delAccBtn">Удалить аккаунт</button></div>`;
   view.querySelectorAll('.bar i[data-w]').forEach((i) => { i.style.width = Number(i.dataset.w) + '%'; });
@@ -667,30 +578,6 @@ $('#delAccForm').onsubmit = async (e) => {
   } catch (err) { $('#delAccErr').textContent = err.message; }
   finally { $('#delAccSubmit').disabled = false; }
 };
-
-/* ---------- Возврат с оплаты ---------- */
-async function paidView(id) {
-  view.innerHTML = `<div class="debt"><div class="amount mid display">Проверяем<span class="cur">…</span></div>
-    <p class="of">ждём подтверждение оплаты, это пара секунд</p></div>`;
-  for (let i = 0; i < 60; i++) {
-    if (location.hash !== '#/paid/' + id) return;
-    let r; try { r = await api('/invoices/' + id); } catch { break; }
-    if (r.status === 'paid') {
-      const help = store.get('helpFlow'); store.del('helpFlow');
-      return afterPaid({ debt: r.debt, amount: r.amount, earnedPost: r.earnedPost, guest: r.guest, help: !!help });
-    }
-    if (r.status === 'expired' || r.status === 'failed') {
-      view.innerHTML = `<div class="debt"><h1 class="page-h display">Оплата не прошла<em>.</em></h1>
-        <p class="lead center">Деньги не списаны. Можно попробовать ещё раз.</p>
-        <a class="btn" href="#/d/${Number(r.debt.id)}">Вернуться к долгу</a></div>`;
-      return;
-    }
-    await new Promise((res) => setTimeout(res, 3000));
-  }
-  view.innerHTML = `<div class="debt"><h1 class="page-h display">Ещё обрабатывается<em>.</em></h1>
-    <p class="lead center">Как только платёж подтвердится, он появится на долге.</p>
-    <a class="btn" href="#/">На главную</a></div>`;
-}
 
 /* ---------- «Похвастаться»: картинка для сторис Instagram / Threads ---------- */
 const shareDlg = $('#share');
@@ -988,7 +875,6 @@ async function wireBell(btn) {
 /* ---------- Роутер ---------- */
 async function route() {
   const h = currentRoute();
-  clearInterval(cdTimer);
   helpMode = false;
   $('.nav-stats')?.classList.toggle('on', h === '#/stats');
   document.body.classList.toggle('on-debt', /^#\/(d\/\d+)?$/.test(h) || h === '#/new');
@@ -1007,7 +893,6 @@ async function route() {
     if (!view.querySelector('.legal')) { history.replaceState(null, '', '/'); return randomDebt(); }
     return;
   }
-  if ((m = h.match(/^#\/paid\/(\d{1,12})$/))) return paidView(m[1]);
   if ((m = h.match(/^#\/d\/(\d{1,12})$/))) {
     if (current && current.id === Number(m[1]) && view.querySelector('.amount')) return history.replaceState(null, '', '/d/' + current.id);
     try { return renderDebt((await api('/debts/' + m[1])).debt); } catch { return nextDebt(); }
@@ -1015,7 +900,6 @@ async function route() {
   current = null; return randomDebt();
 }
 window.addEventListener('hashchange', route);
-{ const pm = location.pathname.match(/^\/paid\/(\d{1,12})$/); if (pm) history.replaceState(null, '', '/#/paid/' + pm[1]); }
 loadMe().then(route); loadStats();
 
 /* ---------- Сейчас онлайн: вкладка раз в 30 секунд говорит «я тут» (случайная метка, без данных) ---------- */
