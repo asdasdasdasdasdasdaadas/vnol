@@ -1247,6 +1247,35 @@ async function api(req, res, url) {
     return send(res, 200, { rows, summary: { ...sum, raised: sum.raisedAll, payments: pay.n, raisedDay: pay.day, paymentsDay: pay.dayN || 0, users: users.c, usersDay: users.day || 0 } });
   }
 
+  // Админка: статистика оплат услуг сайта (публикация, проверка)
+  if (route === 'GET /api/admin/payments') {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    const now = Date.now(), day = 864e5;
+    const since = { today: now - day, week: now - 7 * day, month: now - 30 * day, all: 0 };
+    const kinds = ['post', 'verify'];
+    const periods = {};
+    for (const [k, t] of Object.entries(since)) {
+      const rows = db.prepare(`SELECT kind, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM promos WHERE status = 'confirmed' AND paid_at > ? GROUP BY kind`).all(t);
+      periods[k] = { n: 0, sum: 0, ...Object.fromEntries(kinds.map((x) => [x, { n: 0, sum: 0 }])) };
+      for (const r of rows) { if (periods[k][r.kind]) periods[k][r.kind] = { n: r.n, sum: r.sum / 100 }; periods[k].n += r.n; periods[k].sum += r.sum / 100; }
+    }
+    const refunds = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM promos WHERE status = 'refunded'").get();
+    // конверсия: сколько начатых оплат доведены до конца (за 30 дней)
+    const funnel = db.prepare("SELECT COUNT(*) AS started, COALESCE(SUM(status IN ('confirmed', 'refunded')), 0) AS paid FROM promos WHERE created_at > ?").get(since.month);
+    const unusedPosts = db.prepare('SELECT COUNT(*) AS n FROM fees WHERE promo_id IS NOT NULL AND used_by_debt IS NULL').get().n;
+    const pendingVerify = db.prepare("SELECT COUNT(*) AS n FROM debts WHERE verify_state = 'pending'").get().n;
+    const msk = 3 * 36e5, start = Math.floor((now + msk) / day) * day - msk - 13 * day;
+    const dr = db.prepare("SELECT CAST((paid_at + ?) / ? AS INTEGER) AS d, COUNT(*) AS n, SUM(amount) AS sum FROM promos WHERE status = 'confirmed' AND paid_at >= ? GROUP BY d").all(msk, day, start);
+    const byDay = Array.from({ length: 14 }, (_, i) => {
+      const d = Math.floor((start + msk) / day) + i, r = dr.find((x) => x.d === d);
+      return { date: new Date(d * day).toISOString().slice(0, 10), n: r ? r.n : 0, sum: r ? r.sum / 100 : 0 };
+    });
+    const recent = db.prepare(`SELECT id, kind, amount / 100 AS amount, status, bank_status, debt_id, user_id, created_at, paid_at FROM promos
+      WHERE status != 'new' OR created_at > ? ORDER BY COALESCE(paid_at, created_at) DESC LIMIT 30`).all(now - day);
+    return send(res, 200, { periods, refunds: { n: refunds.n, sum: refunds.sum / 100 }, funnel, unusedPosts, pendingVerify, byDay, recent,
+      prices: { post: PUBLISH_PRICE, verify: VERIFY_PRICE }, on: VERIFY_ON, paidPost: PAID_POST, now });
+  }
+
   // Админка: очередь оплаченных проверок
   if (route === 'GET /api/admin/verify') {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
@@ -1421,8 +1450,11 @@ function fullStats() {
   });
   const recent = db.prepare(`SELECT p.amount, p.created_at, d.id AS debt_id, d.title FROM payments p JOIN debts d ON d.id = p.debt_id AND d.hidden = 0
     ORDER BY p.id DESC LIMIT 6`).all();
+  // доля проверенных администрацией историй среди видимых
+  const ver = one('SELECT COUNT(*) AS n, COALESCE(SUM(verified_at IS NOT NULL), 0) AS v FROM debts WHERE hidden = 0 AND card IS NOT NULL');
   return { donations: tot.n, raised: tot.sum, biggest: tot.max, avg: tot.n ? Math.round(tot.sum / tot.n) : 0, helpers,
-    debts: debts.n, debtsClosed: debts.closed, today, byDay, recent, now };
+    debts: debts.n, debtsClosed: debts.closed, today, byDay, recent, now,
+    verified: ver.v, verifiable: ver.n, verifiedPct: ver.n ? Math.round(ver.v / ver.n * 100) : 0 };
 }
 
 const LEGAL_PAGES = new Set(['/privacy', '/offer', '/consent', '/consent-public']);

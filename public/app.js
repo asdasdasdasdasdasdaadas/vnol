@@ -610,6 +610,8 @@ async function adminView() {
     </form>
     <div class="err" id="admErr"></div>
     <div id="admUser"></div>
+    <div class="section-h adm-sec">Оплаты</div>
+    <div class="adm-pay" id="admPay"></div>
     <div class="section-h adm-sec">Проверка долгов <span class="adm-count" id="admVerN"></span></div>
     <div class="adm-verify" id="admVerify"></div>
     <div class="section-h adm-sec">Первая помощь</div>
@@ -744,6 +746,38 @@ async function adminView() {
   });
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
   let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
+  // Статистика оплат: публикации и проверки
+  const KIND = { post: 'Публикация', verify: 'Проверка' };
+  const PST = { confirmed: ['оплачено', 'ok'], refunded: ['возврат', 'bad'], canceled: ['отменено', 'off'], authorized: ['резерв', 'wait'], new: ['не оплачено', 'off'] };
+  api('/admin/payments').then((r) => {
+    const P = r.periods, maxD = Math.max(1, ...r.byDay.map((d) => d.sum));
+    const conv = r.funnel.started ? Math.round(r.funnel.paid / r.funnel.started * 100) : 0;
+    const per = (k, t) => `<div class="ap-card"><span>${t}</span><b>${rub(P[k].sum)} ₽</b><em>${P[k].n} ${plural(P[k].n, 'оплата', 'оплаты', 'оплат')}</em></div>`;
+    $('#admPay').innerHTML = `${r.on ? '' : '<p class="adm-state">Эквайринг не подключён — нет ключей Т-Банка в vnol.env</p>'}
+      <div class="ap-grid">${per('today', 'За сутки')}${per('week', 'За 7 дней')}${per('month', 'За 30 дней')}${per('all', 'За всё время')}</div>
+      <div class="ap-split">
+        ${['post', 'verify'].map((k) => `<div class="ap-kind"><div><b>${KIND[k]}</b><span>${rub(r.prices[k])} ₽</span></div>
+          <p>${rub(P.all[k].sum)} ₽ · ${P.all[k].n} ${plural(P.all[k].n, 'оплата', 'оплаты', 'оплат')}</p>
+          <i class="ap-bar"><u data-w="${P.all.sum ? P.all[k].sum / P.all.sum * 100 : 0}"></u></i></div>`).join('')}
+      </div>
+      <div class="ap-facts">
+        <span>Конверсия в оплату (30 дн): <b>${conv}%</b> <small>${r.funnel.paid} из ${r.funnel.started}</small></span>
+        <span>Ждут проверки: <b>${r.pendingVerify}</b></span>
+        <span>Оплачено, но долг не выложен: <b>${r.unusedPosts}</b></span>
+        <span>Возвраты: <b>${r.refunds.n}</b> <small>${rub(r.refunds.sum)} ₽</small></span>
+      </div>
+      <div class="ap-chart">${r.byDay.map((d) => `<div title="${d.date}: ${d.n} · ${rub(d.sum)} ₽"><i data-h="${d.sum ? Math.max(4, d.sum / maxD * 100) : 0}"></i><span>${Number(d.date.slice(8))}</span></div>`).join('')}</div>
+      <div class="ap-list">${r.recent.length ? r.recent.map((p) => `<div class="ap-row">
+          <span class="ap-st ${(PST[p.status] || ['', ''])[1]}">${(PST[p.status] || [p.status])[0]}</span>
+          <b>${KIND[p.kind] || esc(p.kind)}</b>${p.debt_id ? ` <a href="#/d/${p.debt_id}">№${p.debt_id}</a>` : ''}
+          <span class="ap-u">пользователь #${p.user_id}</span>
+          <span class="ap-sum">${rub(p.amount)} ₽</span>
+          <time>${ago(r.now - (p.paid_at || p.created_at))}</time></div>`).join('') : '<p class="adm-state">Оплат пока нет</p>'}</div>`;
+    requestAnimationFrame(() => {
+      $('#admPay').querySelectorAll('.ap-bar u').forEach((u) => { u.style.width = u.dataset.w + '%'; });
+      $('#admPay').querySelectorAll('.ap-chart i').forEach((i) => { i.style.height = i.dataset.h + '%'; });
+    });
+  }).catch(() => {});
   // Оплаченные проверки: одобрить (галочка) или отклонить (с причиной и автовозвратом)
   const loadVerify = async () => {
     const r = await api('/admin/verify').catch(() => null);
@@ -1007,6 +1041,12 @@ async function statsView() {
       <div class="stat"><b>${rub(s.avg)} ₽</b><span>средняя помощь</span></div>
       <div class="stat"><b>${rub(s.biggest)} ₽</b><span>самая большая помощь</span></div>
     </div>
+    <div class="verstat">
+      <div class="vs-ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52" class="vs-bg"/><circle cx="60" cy="60" r="52" class="vs-fg" stroke-dasharray="0 327"/></svg><b>${s.verifiedPct}%</b></div>
+      <div class="vs-txt"><span class="section-h">Проверенные истории</span>
+        <b>${s.verifiedPct}% историй проверены администрацией</b>
+        <p>${rub(s.verified)} из ${rub(s.verifiable)} долгов с галочкой ${VERIFIED_ICON} — модератор вручную посмотрел документы и карту автора.</p></div>
+    </div>
     <div class="twocol">
       <div class="chartcard">
         <div class="chart-h"><span class="section-h">Последние 14 дней</span><span class="chart-sum">${rub(weekSum)} ₽ <small>за неделю</small></span></div>
@@ -1030,7 +1070,10 @@ async function statsView() {
   countUp($('#raisedNum'), s.raised);
   api('/online').then((r) => paintOnline(r.online)).catch(() => {});
   countUp($('#donNum'), s.donations);
-  requestAnimationFrame(() => requestAnimationFrame(() => view.querySelectorAll('.bars i').forEach((i) => { i.style.height = i.dataset.h + '%'; })));
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    view.querySelectorAll('.bars i').forEach((i) => { i.style.height = i.dataset.h + '%'; });
+    const fg = view.querySelector('.vs-fg'); if (fg) fg.setAttribute('stroke-dasharray', `${(s.verifiedPct / 100 * 326.7).toFixed(1)} 327`);
+  }));
 }
 
 /* ---------- Уведомления в браузере ---------- */
