@@ -237,13 +237,15 @@ nav .nav-stats { display: inline-flex; align-items: center; gap: 7px; }
 nav .nav-stats svg { fill: currentColor; opacity: .85; }
 nav .nav-stats.on { color: var(--green-deep); background: var(--green-soft); }
 /* ---------- Подвал и юридические страницы ---------- */
+.f-op { flex-basis: 100%; order: 3; font-size: 12px; opacity: .85; }
+.f-op a { color: inherit; }
 .f-links { display: flex; gap: 18px; flex-wrap: wrap; }
 .f-links a { color: inherit; text-decoration: none; }
 .f-links a:hover { color: var(--ink); }
 body.on-debt footer { display: block; position: fixed; left: 0; right: 0; bottom: 0; padding: 6px 0 8px; font-size: 12px; pointer-events: none; }
 body.on-debt footer a { pointer-events: auto; }
 @media (max-height: 700px) { body.on-debt footer { display: none; } }
-body.on-debt footer .f-tag, body.on-debt footer #stats { display: none; }
+body.on-debt footer .f-tag, body.on-debt footer #stats, body.on-debt footer .f-op { display: none; }
 body.on-debt footer .wrap { justify-content: center; }
 .legal { max-width: 760px; margin: 0 auto; padding: 8px 0 40px; font-size: 16px; line-height: 1.65; }
 .legal-h { font-weight: 500; font-size: clamp(30px, 5vw, 52px); margin-bottom: 12px; }

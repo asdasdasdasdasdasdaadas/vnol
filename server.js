@@ -1113,6 +1113,13 @@ function fullStats() {
 }
 
 const LEGAL_PAGES = new Set(['/privacy', '/offer', '/consent', '/consent-public']);
+// Реквизиты в подвале: «ИП Иванов И. И. · ИНН … · ОГРНИП … · почта» — из OPERATOR_*
+function operatorLine() {
+  const op = operator();
+  const bits = [op.name, op.inn && `ИНН ${op.inn}`, op.ogrn && `ОГРНИП ${op.ogrn}`].filter(Boolean).map(escHtml);
+  if (op.email) bits.push(`<a href="mailto:${escHtml(op.email)}">${escHtml(op.email)}</a>`);
+  return bits.length ? `<span class="f-op">${bits.join(' · ')}</span>` : '';
+}
 function renderPage(req, res, url) {
   let status = 200, head, body = '';
   const p = url.pathname.replace(/\/+$/, '') || '/';
@@ -1157,7 +1164,7 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
     head = seoHead({ title: 'Страница не найдена — в ноль.', description: SITE_DESC, pathName: '/', noindex: true });
   }
   const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
-    .replace('<!--SEO-->', head).replace('<!--PRERENDER-->', body);
+    .replace('<!--SEO-->', head).replace('<!--PRERENDER-->', body).replace('<!--OPERATOR-->', operatorLine());
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
   res.end(req.method === 'HEAD' ? undefined : html);
 }
