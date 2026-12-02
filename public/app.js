@@ -560,10 +560,62 @@ async function meView() {
         <div class="bar"><i data-w="${Math.min(100, d.paid / d.amount * 100)}"></i></div>
         ${d.card || d.paid >= d.amount ? '' : '<div class="wd ready">укажи карту для переводов →</div>'}
       </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>
+    ${me.admin ? '<a class="btn ghost adm-link" href="#/admin">Админка →</a>' : ''}
     <div class="acc-foot"><button class="linkbtn" id="delAccBtn">Удалить аккаунт</button></div>`;
   view.querySelectorAll('.bar i[data-w]').forEach((i) => { i.style.width = Number(i.dataset.w) + '%'; });
   $('#delAccBtn').onclick = () => { $('#delAccErr').textContent = ''; $('#delAcc').showModal(); setTimeout(() => $('#delAccForm').password.focus(), 30); };
   wireBell(view.querySelector('.bell'));
+}
+
+/* ---------- Админка: права и баланс по почте ---------- */
+async function adminView() {
+  if (!me) { await randomDebt(); return openAuth({ mode: 'login', then: () => { location.hash = '#/admin'; route(); } }); }
+  if (!me.admin) { history.replaceState(null, '', '/'); return randomDebt(); }
+  view.innerHTML = `
+    <h1 class="page-h display">Админка<em>.</em></h1>
+    <form class="adm-find" id="admFind">
+      <input class="field" name="email" type="email" placeholder="Почта пользователя" autocomplete="off" required>
+      <button class="btn">Найти</button>
+    </form>
+    <div class="err" id="admErr"></div>
+    <div id="admUser"></div>`;
+  let email = '';
+  const show = (r) => {
+    const u = r.user; email = u.email;
+    $('#admUser').innerHTML = `
+      <div class="adm-card">
+        <div class="adm-head"><b>${esc(u.name)}</b><span>${esc(u.email)} · #${u.id} · с ${new Date(u.created_at).toLocaleDateString('ru-RU')}</span></div>
+        <div class="adm-grid">
+          <div><b>${u.fees}</b><span>прав выложить долг</span></div>
+          <div><b>${rub(u.credit)} ₽</b><span>баланс к праву (из ${rub(r.fee)} ₽)</span></div>
+          <div><b>${rub(u.given)} ₽</b><span>помог другим</span></div>
+          <div><b>${u.debts}</b><span>долгов всего</span></div>
+        </div>
+        <p class="adm-state">${u.openDebt ? `Есть открытый долг <a href="#/d/${u.openDebt}">№${u.openDebt}</a> — новый выложить нельзя, пока он не закроется.` : u.canPost ? 'Может выложить долг прямо сейчас.' : 'Пока не может выложить долг.'}</p>
+        <div class="adm-act">
+          <div class="adm-row"><span>Выложить долг без доната</span><input class="field" id="admCount" inputmode="numeric" value="1" maxlength="2" aria-label="Сколько прав"><button class="btn" id="admGrant">Выдать</button></div>
+          <div class="adm-row"><span>Добавить на баланс, ₽</span><input class="field" id="admSum" inputmode="numeric" placeholder="${r.fee}" maxlength="7" aria-label="Сумма"><button class="btn" id="admBal">Добавить</button></div>
+        </div>
+        <p class="adm-hint">Каждые ${rub(r.fee)} ₽ баланса сразу превращаются в одно право выложить долг.</p>
+      </div>`;
+    const digits = (e) => { e.target.value = e.target.value.replace(/\D/g, ''); };
+    $('#admCount').oninput = digits; $('#admSum').oninput = digits;
+    $('#admGrant').onclick = () => act('/admin/grant', { email, count: Number($('#admCount').value) || 1 }, 'Право выдано', $('#admGrant'));
+    $('#admBal').onclick = () => {
+      const amount = Number($('#admSum').value);
+      if (!amount) return toast('Укажи сумму');
+      act('/admin/balance', { email, amount }, `Баланс +${rub(amount)} ₽`, $('#admBal'));
+    };
+  };
+  const act = async (path, body, ok, btn) => {
+    btn.disabled = true; $('#admErr').textContent = '';
+    try { show(await api(path, body)); toast(ok); } catch (e) { $('#admErr').textContent = e.message; btn.disabled = false; }
+  };
+  $('#admFind').onsubmit = async (e) => {
+    e.preventDefault(); $('#admErr').textContent = ''; $('#admUser').innerHTML = '';
+    try { show(await api('/admin/user', { email: e.target.email.value.trim() })); } catch (err) { $('#admErr').textContent = err.message; }
+  };
+  setTimeout(() => $('#admFind').email.focus(), 30);
 }
 
 const delAccDlg = $('#delAcc');
@@ -894,6 +946,7 @@ async function route() {
   if (h === '#/new') return newView();
   if (h === '#/me') return meView();
   if (h === '#/stats') return statsView();
+  if (h === '#/admin') return adminView();
   if (h === '#/legal') { // текст оферты / политики отдаёт сервер — оставляем как есть
     if (!view.querySelector('.legal')) { history.replaceState(null, '', '/'); return randomDebt(); }
     return;

@@ -384,3 +384,27 @@ body.on-debt main { padding-bottom: 34px; }
 .nocard { color: var(--muted); font-size: 15px; text-align: center; margin: 4px 0 6px; }
 .card-box { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .card-box b { font-variant-numeric: tabular-nums; letter-spacing: .03em; }
+
+/* Админка */
+.adm-link { margin: 8px 0 28px; display: inline-flex; }
+.adm-find { display: flex; gap: 10px; max-width: 560px; }
+.adm-find .field { flex: 1; min-width: 0; }
+.adm-card { margin-top: 22px; max-width: 720px; background: var(--card); border-radius: 24px; padding: 24px; box-shadow: var(--shadow); }
+.adm-head b { display: block; font-size: 20px; }
+.adm-head span { color: var(--muted); font-size: 14px; overflow-wrap: anywhere; }
+.adm-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 20px 0 12px; }
+.adm-grid div { background: var(--bg); border-radius: 16px; padding: 14px; }
+.adm-grid b { display: block; font-size: 20px; white-space: nowrap; }
+.adm-grid span { font-size: 13px; color: var(--muted); }
+.adm-state { color: var(--soft); font-size: 15px; margin: 6px 0 16px; }
+.adm-act { display: grid; gap: 10px; }
+.adm-row { display: grid; grid-template-columns: minmax(0, 1fr) 110px auto; gap: 10px; align-items: center; }
+.adm-row span { font-weight: 500; }
+.adm-row .field { padding: 12px 14px; border-radius: 14px; font-size: 16px; box-shadow: none; background: var(--bg); }
+.adm-hint { color: var(--muted); font-size: 13px; margin-top: 12px; }
+@media (max-width: 620px) {
+  .adm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .adm-row { grid-template-columns: minmax(0, 1fr) 90px; }
+  .adm-row span { grid-column: 1 / -1; }
+  .adm-find { flex-direction: column; }
+}

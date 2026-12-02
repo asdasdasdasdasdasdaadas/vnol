@@ -209,7 +209,9 @@ const SITE_TITLE = 'в ноль.';
 // ---------- Уведомления в браузере (Web Push) ----------
 const push = createPush({ db, kvGet, kvSet,
   subject: process.env.OPERATOR_EMAIL ? `mailto:${process.env.OPERATOR_EMAIL.trim()}` : (IS_HTTPS ? PUBLIC_URL : 'mailto:admin@vnol.org') });
-try { db.exec('ALTER TABLE debts ADD COLUMN card TEXT'); } catch {} // карта автора для переводов (показывается всем)
+try { db.exec('ALTER TABLE debts ADD COLUMN card TEXT'); } catch {}
+try { db.exec('ALTER TABLE users ADD COLUMN bonus INTEGER NOT NULL DEFAULT 0'); } catch {} // ₽ к праву выложить долг, добавленные админом
+try { db.exec('ALTER TABLE fees ADD COLUMN granted_by INTEGER'); } catch {} // право выдал админ (id), а не заработано помощью // карта автора для переводов (показывается всем)
 // Один раз: напомнить авторам открытых долгов без карты, что её нужно указать
 setTimeout(() => {
   if (kvGet('card_push_sent')) return;
@@ -275,16 +277,23 @@ function clientIp(req) {
 // Вызывать внутри транзакции.
 function grantFees(userId) {
   const pool = db.prepare("SELECT id, amount, earn_post FROM invoices WHERE user_id = ? AND status = 'paid' AND earn_post > 0 AND credit_used = 0 ORDER BY id").all(userId);
-  let acc = 0, batch = [];
+  // баланс от админа: каждые POST_FEE ₽ — отдельное право, остаток копится вместе с помощью
+  let bonus = db.prepare('SELECT bonus FROM users WHERE id = ?').get(userId)?.bonus || 0;
+  while (bonus >= POST_FEE) {
+    db.prepare('INSERT INTO fees (user_id, created_at) VALUES (?, ?)').run(userId, Date.now());
+    bonus -= POST_FEE;
+  }
+  let acc = bonus, batch = [];
   for (const inv of pool) {
     acc += inv.amount; batch.push(inv.id);
     if (acc >= POST_FEE || inv.earn_post === 2) {
       db.prepare('INSERT OR IGNORE INTO fees (user_id, invoice_id, created_at) VALUES (?, ?, ?)').run(userId, inv.id, Date.now());
       db.prepare('DELETE FROM entry_picks WHERE k = ?').run(`u:${userId}`); // следующий раз — снова 50 на 50
       db.prepare(`UPDATE invoices SET credit_used = 1 WHERE id IN (${batch.map(() => '?').join(',')})`).run(...batch);
-      acc = 0; batch = [];
+      acc = 0; batch = []; bonus = 0;
     }
   }
+  db.prepare('UPDATE users SET bonus = ? WHERE id = ?').run(bonus, userId);
 }
 // Сколько уже накоплено к праву выложить долг (аккаунт или гость)
 function creditOf(userId, guestId) {
@@ -292,7 +301,8 @@ function creditOf(userId, guestId) {
   const key = userId || guestId;
   if (!key) return 0;
   const r = db.prepare(`SELECT COALESCE(SUM(amount),0) AS s, MAX(earn_post) AS m FROM invoices WHERE ${where} AND status = 'paid' AND earn_post > 0 AND credit_used = 0`).get(key);
-  return r.m === 2 ? POST_FEE : Math.min(r.s, POST_FEE);
+  const bonus = userId ? db.prepare('SELECT bonus FROM users WHERE id = ?').get(userId)?.bonus || 0 : 0;
+  return r.m === 2 ? POST_FEE : Math.min(r.s + bonus, POST_FEE);
 }
 // Заработал ли этот счёт право (для ответа после оплаты)
 function earnedBy(inv) {
@@ -821,6 +831,36 @@ async function api(req, res, url) {
     notify(`🚩 <b>Жалоба на долг №${d.id}</b> (${n})\n«${tgEsc(d.title)}»\nПричина: ${tgEsc(REPORT_REASONS[reason])}${note ? `\n${tgEsc(note)}` : ''}` +
       (hide ? '\n⛔️ Долг скрыт до проверки' : '') + `\n${PUBLIC_URL}/d/${d.id}`);
     return send(res, 200, { ok: true });
+  }
+
+  // Админка: найти пользователя по почте, выдать право выложить долг, добавить на баланс
+  if (route === 'POST /api/admin/user' || route === 'POST /api/admin/grant' || route === 'POST /api/admin/balance') {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    const email = String(body.email || '').trim().toLowerCase();
+    const u = email && db.prepare('SELECT id, name, email, created_at, bonus FROM users WHERE email = ? AND deleted_at IS NULL').get(email);
+    if (!u) return send(res, 404, { error: 'Нет пользователя с такой почтой' });
+    if (route === 'POST /api/admin/grant') {
+      const n = toInt(body.count ?? 1);
+      if (!(n >= 1 && n <= 10)) return send(res, 400, { error: 'Можно выдать от 1 до 10 прав' });
+      tx(() => { for (let i = 0; i < n; i++) db.prepare('INSERT INTO fees (user_id, granted_by, created_at) VALUES (?, ?, ?)').run(u.id, user.id, Date.now()); });
+      notify(`🎁 <b>Право выложить долг выдано</b> ×${n} · ${uid(u.id)} · админ ${uid(user.id)}`);
+      push.notifyUser(u.id, { title: 'Можно выложить долг', body: 'Тебе выдали право выложить свой долг — без помощи другим', url: '/#/new', tag: 'grant' });
+    } else if (route === 'POST /api/admin/balance') {
+      const a = toInt(body.amount);
+      if (!(a >= 1 && a <= 1_000_000)) return send(res, 400, { error: 'Сумма от 1 до 1 000 000 ₽' });
+      const before = db.prepare("SELECT COUNT(*) AS c FROM fees WHERE user_id = ? AND used_by_debt IS NULL").get(u.id).c;
+      tx(() => { db.prepare('UPDATE users SET bonus = bonus + ? WHERE id = ?').run(a, u.id); grantFees(u.id); });
+      const got = db.prepare("SELECT COUNT(*) AS c FROM fees WHERE user_id = ? AND used_by_debt IS NULL").get(u.id).c - before;
+      notify(`💰 <b>Баланс +${rubTg(a)} ₽</b> · ${uid(u.id)} · админ ${uid(user.id)}${got ? ` · прав выложить долг: +${got}` : ''}`);
+      if (got) push.notifyUser(u.id, { title: 'Можно выложить долг', body: 'Тебе пополнили баланс — можно выложить свой долг', url: '/#/new', tag: 'grant' });
+    }
+    const open = db.prepare('SELECT id FROM debts WHERE user_id = ? AND paid < amount LIMIT 1').get(u.id);
+    const fees = db.prepare('SELECT COUNT(*) AS c FROM fees WHERE user_id = ? AND used_by_debt IS NULL').get(u.id).c;
+    return send(res, 200, { user: { id: u.id, name: u.name, email: u.email, created_at: u.created_at,
+      credit: creditOf(u.id), fees, openDebt: open ? open.id : null,
+      debts: db.prepare('SELECT COUNT(*) AS c FROM debts WHERE user_id = ?').get(u.id).c,
+      given: db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE user_id = ?').get(u.id).s,
+      canPost: !open && (fees > 0 || nobodyToHelp(u.id)) }, fee: POST_FEE });
   }
 
   // Модерация: скрыть или вернуть долг (только для почт из ADMIN_EMAILS)
