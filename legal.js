@@ -1,17 +1,25 @@
 'use strict';
 // Юридические страницы: политика обработки персональных данных и публичная оферта.
-// Реквизиты берутся из настроек (OPERATOR_* в .env / /etc/vnol/vnol.env) — в коде их нет.
+// Реквизиты — в константе OPERATOR ниже; настройки OPERATOR_* в .env / /etc/vnol/vnol.env их переопределяют.
 // Тексты — шаблон под устройство сайта; перед запуском с настоящими деньгами покажи их юристу.
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// Реквизиты оператора сайта vnol.org (публичные сведения из ЕГРИП). Настройки OPERATOR_* их переопределяют.
+const OPERATOR = {
+  name: 'ИП Горин Кирилл Николаевич',
+  inn: '352824421152',
+  ogrn: '326508100464501',
+  email: 'gorinl.kirill@mail.ru',
+};
+
 function operator(env = process.env) {
   return {
-    name: (env.OPERATOR_NAME || '').trim(),        // «ИП Иванов Иван Иванович» или «Иванов Иван Иванович (самозанятый)»
-    inn: (env.OPERATOR_INN || '').trim(),
-    ogrn: (env.OPERATOR_OGRN || '').trim(),        // ОГРНИП — для ИП
+    name: (env.OPERATOR_NAME || OPERATOR.name).trim(),
+    inn: (env.OPERATOR_INN || OPERATOR.inn).trim(),
+    ogrn: (env.OPERATOR_OGRN || OPERATOR.ogrn).trim(),
     address: (env.OPERATOR_ADDRESS || '').trim(),
-    email: (env.OPERATOR_EMAIL || '').trim(),
+    email: (env.OPERATOR_EMAIL || OPERATOR.email).trim(),
     phone: (env.OPERATOR_PHONE || '').trim(),
     tax: (env.OPERATOR_TAX || '').trim(),          // например: «Налог на профессиональный доход»
   };
