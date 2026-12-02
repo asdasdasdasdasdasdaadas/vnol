@@ -461,6 +461,8 @@ db.exec(`CREATE TABLE IF NOT EXISTS vdocs (       -- данные для про�
   created_at INTEGER NOT NULL
 )`);
 const MAX_VDOC = 3 * 1024 * 1024, MAX_VDOCS = 6, VDOC_MIME = ['image/jpeg', 'image/png', 'image/webp', 'application/pdf'];
+const VDOC_KEEP_DAYS = 7; // не оплатил проверку за неделю — данные удаляем
+setInterval(() => { db.prepare("DELETE FROM vdocs WHERE created_at < ? AND debt_id NOT IN (SELECT id FROM debts WHERE verify_state = 'pending')").run(Date.now() - VDOC_KEEP_DAYS * 864e5); }, 36e5).unref();
 const vdocIds = (debtId) => db.prepare('SELECT id, mime FROM vdocs WHERE debt_id = ? ORDER BY id').all(debtId);
 db.exec(`CREATE TABLE IF NOT EXISTS promos (      -- платежи за проверку
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -555,7 +557,7 @@ const toInt = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.flo
 
 const DEBT_SELECT = `
   SELECT d.id, d.title, d.story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.user_id, d.hidden, d.card,
-         u.name AS author, d.verified_at, d.verify_state,
+         u.name AS author, d.verified_at, NULLIF(d.verify_state, 'rejected') AS verify_state,
          (SELECT group_concat(id) FROM (SELECT id FROM proofs WHERE debt_id = d.id ORDER BY id)) AS proofs,
          (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers
   FROM debts d JOIN users u ON u.id = d.user_id`;
@@ -678,8 +680,9 @@ async function api(req, res, url) {
         const final = cur.status === 'confirmed' || cur.status === 'refunded';
         if (st === 'CONFIRMED' && n.Success !== false && Number(n.Amount) === cur.amount && !final) {
           db.prepare("UPDATE promos SET status = 'confirmed', paid_at = ? WHERE id = ?").run(Date.now(), p.id);
+          const before = db.prepare('SELECT verified_at, verify_state FROM debts WHERE id = ?').get(cur.debt_id);
           db.prepare("UPDATE debts SET verify_state = 'pending', verify_note = NULL WHERE id = ? AND verified_at IS NULL").run(cur.debt_id);
-          return 'paid';
+          return before && (before.verified_at || before.verify_state === 'pending') ? 'double' : 'paid';
         }
         if (st === 'AUTHORIZED' && cur.status === 'new') db.prepare("UPDATE promos SET status = 'authorized' WHERE id = ?").run(p.id);
         if (['REFUNDED', 'PARTIAL_REFUNDED', 'REVERSED'].includes(st) && cur.status === 'confirmed') {
@@ -691,6 +694,7 @@ async function api(req, res, url) {
         return null;
       });
       if (done === 'paid') notify(`🔎 <b>Оплачена проверка</b> долга №${p.debt_id} · ${p.amount / 100} ₽ · ${uid(p.user_id)}\nПроверить: ${PUBLIC_URL}/#/admin`);
+      if (done === 'double') notify(`⚠️ <b>Повторная оплата проверки</b> долга №${p.debt_id} · ${p.amount / 100} ₽ — долг уже на проверке или проверен. Верни платёж ${p.payment_id || n.PaymentId} в кабинете Т-Банка`);
       if (done === 'refund') notify(`↩️ <b>Возврат за проверку</b>: ${p.amount / 100} ₽ · долг №${p.debt_id}`);
     }
     res.writeHead(200, { 'Content-Type': 'text/plain' });
@@ -844,7 +848,7 @@ async function api(req, res, url) {
   let m;
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})$/))) {
     const d = visibleDebt(Number(m[1]), user);
-    if (d && user && d.user_id === user.id) Object.assign(d, db.prepare('SELECT verify_note FROM debts WHERE id = ?').get(d.id), { vdocs: vdocIds(d.id) });
+    if (d && user && d.user_id === user.id) Object.assign(d, db.prepare('SELECT verify_state, verify_note FROM debts WHERE id = ?').get(d.id), { vdocs: vdocIds(d.id) }); // отказ видит только автор
     return d ? send(res, 200, { debt: d }) : send(res, 404, { error: 'Нет такого долга' });
   }
 

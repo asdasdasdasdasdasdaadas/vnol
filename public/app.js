@@ -1304,34 +1304,67 @@ setInterval(ping, 30e3);
 document.addEventListener('visibilitychange', ping);
 
 /* ---------- Проверка долга администрацией (оплата картой через Т-Банк) ---------- */
+const VI = {
+  shield: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.8 4.5 5.6v6c0 4.6 3.2 8.4 7.5 9.6 4.3-1.2 7.5-5 7.5-9.6v-6z" fill="currentColor"/><path d="m8.4 12.1 2.5 2.5 4.8-5" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  star: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  heart: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7.5-4.4-7.5-10A4.3 4.3 0 0 1 12 7.4 4.3 4.3 0 0 1 19.5 10c0 5.6-7.5 10-7.5 10z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
+  file: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l5 5v13H7z M14 3v5h5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>',
+  upload: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10.5" width="14" height="9.5" rx="2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>',
+};
+const vSteps = (at) => `<ol class="vsteps">${['Данные', 'Оплата', 'Проверка', 'Галочка'].map((t, i) => `<li class="${i < at ? 'done' : i === at ? 'now' : ''}"><i>${i < at ? '✓' : i + 1}</i><span>${t}</span></li>`).join('')}</ol>`;
 function verifyHtml(d) {
-  if (d.verified_at) return `<div class="vbox done"><div class="vbox-h">${VERIFIED_ICON}<b>Долг проверен администрацией</b></div><p>Галочка видна всем, долг выше непроверенных в списке. Если сменишь карту — проверку нужно будет пройти заново.</p></div>`;
-  if (d.verify_state === 'pending') return `<div class="vbox wait"><div class="vbox-h"><b>Долг на проверке</b></div><p>Оплата получена, данные у модератора. Решение — в течение суток, галочка появится сама.</p></div>`;
+  if (d.verified_at) return `<div class="vcard vdone">
+      <div class="vhero"><span class="vshield">${VI.shield}</span><div><b>Долг проверен администрацией</b><span>с ${new Date(d.verified_at).toLocaleDateString('ru-RU')}</span></div></div>
+      <p class="vmuted">Галочка видна всем, долг стоит выше непроверенных в списке. Если сменишь карту — проверку нужно будет пройти заново.</p>
+    </div>`;
+  if (d.verify_state === 'pending') return `<div class="vcard vwait">
+      ${vSteps(2)}
+      <div class="vhero"><span class="vshield wait">${VI.shield}</span><div><b>Долг на проверке</b><span>обычно до 24 часов</span></div></div>
+      <p class="vmuted">Оплата получена, данные у модератора. Галочка появится сама — пришлём уведомление.</p>
+    </div>`;
   if (!verifyPrice || d.hidden || !d.card || d.paid >= d.amount) return '';
-  return `<div class="vbox">
-    ${d.verify_state === 'rejected' ? `<p class="vbox-rej"><b>Прошлая проверка не пройдена</b>${d.verify_note ? `: ${esc(d.verify_note)}` : ''}. Исправь и закажи снова.</p>` : ''}
-    <div class="vbox-h">${VERIFIED_ICON}<b>Галочка «Проверено» — ${rub(verifyPrice)} ₽</b></div>
-    <ul class="vbox-list">
-      <li><b>Значок доверия</b> на странице долга и в списке всех долгов</li>
-      <li><b>Выше в списке</b> — проверенные долги стоят перед непроверенными в любой сортировке</li>
-      <li><b>Больше помощи</b> — людям спокойнее переводить, когда видно, что историю проверили</li>
-    </ul>
-    <button class="btn ghost" id="verifyOpen" type="button">Пройти проверку</button>
+  return `<div class="vcard">
+    ${d.verify_state === 'rejected' ? `<div class="vrej"><b>Прошлая проверка не пройдена</b>${d.verify_note ? `<span>${esc(d.verify_note)}</span>` : ''}<em>Исправь и закажи снова.</em></div>` : ''}
+    <div class="vhero">
+      <span class="vshield">${VI.shield}</span>
+      <div><b>Галочка «Проверено»</b><span>модератор вручную проверит долг</span></div>
+      <span class="vprice">${rub(verifyPrice)} ₽</span>
+    </div>
+    <div class="vpreview" aria-hidden="true"><span class="vprev-l">Так увидят твой долг:</span><span class="verified">${VERIFIED_ICON}Проверено администрацией</span></div>
+    <div class="vperks">
+      <div><i>${VI.star}</i><b>Значок доверия</b><span>на странице долга и в списке</span></div>
+      <div><i>${VI.up}</i><b>Выше в списке</b><span>перед непроверенными в любой сортировке</span></div>
+      <div><i>${VI.heart}</i><b>Больше помощи</b><span>людям спокойнее переводить проверенному</span></div>
+    </div>
+    <button class="btn vgo" id="verifyOpen" type="button">Пройти проверку</button>
     <div class="vform" id="vform" hidden>
-      <p class="vbox-step"><b>1. Приложи данные для модератора</b> — их видит только модератор, после решения они удаляются:</p>
-      <ul class="vbox-need">
-        <li>документ о долге: договор, выписка, требование, скриншот из приложения банка или МФО с суммой;</li>
-        <li>что карта твоя: скриншот из приложения банка, где видны имя и последние цифры карты;</li>
-        <li>если долг не на тебя — чем подтверждается история.</li>
-      </ul>
-      <p class="vbox-tip">Серию и номер паспорта и другие лишние данные закрой перед загрузкой. Картинки или PDF, до ${6} файлов.</p>
-      <div class="vdocs" id="vdocs"></div>
-      <label class="btn ghost vdoc-add" id="vdocAdd"><input type="file" id="vdocIn" accept="image/*,application/pdf" hidden>+ Добавить файл</label>
-      <textarea class="field vcomment" id="vcomment" maxlength="1000" rows="3" placeholder="Пояснение для модератора (необязательно): кому должен, за что, что приложено"></textarea>
-      <p class="vbox-step"><b>2. Оплати проверку</b></p>
-      <p class="vbox-how">Модератор вручную смотрит историю, данные и карту — в течение суток. <b>Если проверка не пройдена, деньги не возвращаются</b>: работа уже сделана. Причину покажем здесь — можно исправить и заказать снова.</p>
-      <button class="btn" id="verifyBtn" type="button" disabled>Оплатить проверку ${rub(verifyPrice)} ₽</button>
-      <p class="vbox-err" role="alert"></p>
+      ${vSteps(0)}
+      <div class="vstep">
+        <h3><i>1</i>Приложи данные для модератора</h3>
+        <ul class="vneed">
+          <li><b>Документ о долге</b> — договор, выписка, требование или скриншот из приложения банка / МФО с суммой</li>
+          <li><b>Что карта твоя</b> — скриншот из приложения банка, где видны имя и последние цифры карты</li>
+          <li><b>Если долг не на тебя</b> — чем подтверждается история</li>
+        </ul>
+        <label class="vdrop" id="vdrop">
+          <input type="file" id="vdocIn" accept="image/*,application/pdf" multiple hidden>
+          <span class="vdrop-ic">${VI.upload}</span>
+          <b>Выбери или перетащи файлы</b>
+          <span>фото или PDF, до 3 МБ, не больше 6</span>
+        </label>
+        <div class="vdocs" id="vdocs"></div>
+        <p class="vsafe">${VI.lock}<span>Видит только модератор. Удаляем сразу после решения, а неоплаченные — через 7 дней. Серию и номер паспорта закрой.</span></p>
+        <textarea class="field vcomment" id="vcomment" maxlength="1000" rows="3" placeholder="Пояснение для модератора — необязательно: кому должен, за что, что приложено"></textarea>
+      </div>
+      <div class="vstep">
+        <h3><i>2</i>Оплати проверку</h3>
+        <p class="vmuted">Модератор смотрит историю, данные и карту — обычно до 24 часов. <b>Если проверка не пройдена, деньги не возвращаются</b>: работа уже сделана. Причину покажем здесь.</p>
+        <button class="btn" id="verifyBtn" type="button" disabled>Сначала приложи файл</button>
+        <p class="vpay-note">Оплата картой на защищённой странице Т-Банка — сайт данные карты не видит</p>
+        <p class="vbox-err" role="alert"></p>
+      </div>
     </div>
   </div>`;
 }
@@ -1340,30 +1373,40 @@ function wireVerify(d) {
   if (!btn) return;
   let docs = d.vdocs || [];
   const paint = () => {
-    $('#vdocs').innerHTML = docs.map((v, i) => `<span class="vdoc">${v.mime === 'application/pdf' ? 'PDF' : 'Фото'} ${i + 1}<button type="button" data-id="${v.id}" aria-label="Удалить файл">×</button></span>`).join('');
+    $('#vdocs').innerHTML = docs.map((v, i) => `<div class="vdoc">
+        ${v.mime === 'application/pdf' ? `<span class="vdoc-ic">${VI.file}</span>` : `<img src="/api/vdocs/${v.id}" alt="">`}
+        <span>${v.mime === 'application/pdf' ? 'PDF' : 'Фото'} ${i + 1}</span>
+        <button type="button" data-id="${v.id}" aria-label="Удалить файл ${i + 1}">×</button></div>`).join('');
     $('#vdocs').querySelectorAll('button').forEach((b) => b.onclick = async () => {
       try { docs = (await api(`/vdocs/${b.dataset.id}/delete`, {})).vdocs; paint(); } catch (e) { toast(e.message); }
     });
     btn.disabled = !docs.length;
-    $('#vdocAdd').hidden = docs.length >= 6;
+    btn.textContent = docs.length ? `Оплатить проверку ${rub(verifyPrice)} ₽` : 'Сначала приложи файл';
+    $('#vdrop').hidden = docs.length >= 6;
+    view.querySelectorAll('.vform .vsteps li').forEach((li, i) => { li.className = i === 0 ? (docs.length ? 'done' : 'now') : i === 1 && docs.length ? 'now' : ''; li.querySelector('i').textContent = i === 0 && docs.length ? '✓' : i + 1; });
   };
   paint();
-  $('#verifyOpen').onclick = () => { $('#vform').hidden = false; $('#verifyOpen').hidden = true; };
-  if (docs.length || d.verify_state === 'rejected') $('#verifyOpen').onclick();
-  $('#vdocIn').onchange = async (e) => {
-    const f = e.target.files[0]; e.target.value = '';
-    if (!f) return;
-    $('#vdocAdd').classList.add('busy'); $('.vbox-err').textContent = '';
-    try {
-      const blob = f.type === 'application/pdf' ? f : await reencode(f);
-      docs = (await api(`/debts/${d.id}/vdocs`, { file: await readUrl(blob) })).vdocs; paint();
-    } catch (err) { $('.vbox-err').textContent = err.message; }
-    $('#vdocAdd').classList.remove('busy');
+  $('#verifyOpen').onclick = () => { $('#vform').hidden = false; $('#verifyOpen').hidden = true; $('#vform').scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  if (docs.length || d.verify_state === 'rejected') { $('#vform').hidden = false; $('#verifyOpen').hidden = true; }
+  const upload = async (files) => {
+    const drop = $('#vdrop'); drop.classList.add('busy'); $('.vbox-err').textContent = '';
+    for (const f of [...files].slice(0, 6 - docs.length)) {
+      try {
+        const blob = f.type === 'application/pdf' ? f : await reencode(f);
+        docs = (await api(`/debts/${d.id}/vdocs`, { file: await readUrl(blob) })).vdocs; paint();
+      } catch (err) { $('.vbox-err').textContent = `${f.name}: ${err.message}`; }
+    }
+    drop.classList.remove('busy');
   };
+  $('#vdocIn').onchange = (e) => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) upload(fs); };
+  const drop = $('#vdrop');
+  drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = (e) => { e.preventDefault(); drop.classList.remove('over'); if (e.dataTransfer.files.length) upload(e.dataTransfer.files); };
   btn.onclick = async () => {
-    btn.disabled = true; $('.vbox-err').textContent = '';
+    btn.disabled = true; btn.textContent = 'Переходим к оплате…'; $('.vbox-err').textContent = '';
     try { location.href = (await api(`/debts/${d.id}/verify`, { comment: $('#vcomment').value })).url; }
-    catch (e) { $('.vbox-err').textContent = e.message; btn.disabled = false; }
+    catch (e) { $('.vbox-err').textContent = e.message; paint(); }
   };
 }
 // Возврат со страницы оплаты банка
