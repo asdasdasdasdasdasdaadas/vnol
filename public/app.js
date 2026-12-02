@@ -49,10 +49,11 @@ async function loadMe() {
   me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || [];
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
+  const listLink = `<a class="nav-stats nav-list" href="#/list" aria-label="Все долги"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="8.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="13.5" width="10" height="3" rx="1.2"/></svg><span>Все долги</span></a>`;
   const tgLink = `<a class="nav-tg" href="https://t.me/vnolapp" target="_blank" rel="noopener" aria-label="Наш Telegram-канал" title="Наш Telegram-канал"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#2AABEE"/><path d="M5.4 11.7l11.6-4.5c.54-.2 1 .13.83.94l-2 9.3c-.15.66-.54.82-1.1.51l-3-2.2-1.45 1.4c-.16.16-.3.3-.6.3l.21-3.05 5.55-5c.24-.21-.05-.33-.37-.12l-6.86 4.32-2.95-.92c-.64-.2-.65-.64.14-.95z" fill="#fff"/></svg><span>Наш канал</span></a>`;
   nav.innerHTML = me
-    ? `${statsLink}${tgLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`
-    : `${statsLink}${tgLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`;
+    ? `${listLink}${statsLink}${tgLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`
+    : `${listLink}${statsLink}${tgLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`;
   if (me) $('#out').onclick = async () => { await disablePush(); await api('/logout', {}); await loadMe(); history.replaceState(null, '', '/'); current = null; route(); };
   else $('#loginBtn').onclick = () => openAuth({ mode: 'login' });
 }
@@ -96,6 +97,7 @@ function closeAuth(ok) {
   const fn = ok ? authThen : authCancel;
   authThen = authCancel = null;
   if (fn) fn();
+  else if (ok && current && view.querySelector('.amount')) renderDebt(current, location.pathname === '/' ? '/' : undefined); // вошёл со страницы долга — показать её «своими» глазами (свой долг, история помощи)
 }
 dlg.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => setAuthMode(b.dataset.mode));
 $('#authClose').onclick = () => closeAuth(false);
@@ -162,6 +164,7 @@ function renderDebt(d, path) {
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
+    ${proofsHtml(d, own)}
     <div class="wishes" id="wishes" hidden></div>
     ${own || ownGuest || closed || !d.card ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
     ${ownGuest ? `<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы управлять долгом.</p>` : own ? '<div id="payoutBox"></div>' : closed ? '' : !d.card ? '<p class="nocard">Автор ещё не указал карту для переводов — помочь этому долгу пока нельзя.</p>' : `
@@ -194,6 +197,7 @@ function renderDebt(d, path) {
   if ($('#repBtn')) $('#repBtn').onclick = () => openReport(d);
   if ($('#shareOther')) $('#shareOther').onclick = () => openShare({ kind: 'other', debt: d });
   if ($('#modBtn')) $('#modBtn').onclick = () => moderate(d);
+  wireProofs(d, own);
   if ($('#ownLogin')) $('#ownLogin').onclick = () => openAuth({ mode: 'login', then: () => renderDebt(d) });
   view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
   $('#nextBtn').onclick = nextDebt;
@@ -347,8 +351,10 @@ async function loadPayout(d) {
         <button class="btn${d.card ? ' ghost' : ''}" id="cardBtn">${d.card ? 'Сменить карту' : 'Указать карту'}</button></div>
       </div>
       <p class="payout-note">${d.card ? `Собрано ${rub(d.paid)} ₽ — засчитаны переводы с проверенными чеками.` : 'Люди будут переводить помощь напрямую тебе и прикладывать чек — сайт проверит его сам.'}</p>
-      ${OWN_ACTIONS(d)}`;
+      ${OWN_ACTIONS(d)}
+      ${d.paid > 0 || d.helpers ? '<button class="linkbtn hist-open" id="histBtn" type="button">История помощи и чеки</button><div class="hist" id="hist" hidden></div>' : ''}`;
     $('#cardBtn').onclick = () => openCard(d);
+    if ($('#histBtn')) $('#histBtn').onclick = () => toggleHistory(d);
     wireOwnActions(d, box);
   }
 }
@@ -1038,11 +1044,149 @@ async function wireBell(btn) {
   paint();
 }
 
+/* ---------- Доказательства к долгу: фото и скриншоты, видны всем ---------- */
+const MAX_PROOFS = 8;
+const proofIds = (d) => String(d.proofs || '').split(',').filter(Boolean).map(Number);
+function proofsHtml(d, own) {
+  const ids = proofIds(d);
+  if (!ids.length && !own) return '';
+  return `<div class="proofs" id="proofs">
+    ${ids.length ? `<span class="proofs-h">Подтверждения от автора</span>` : ''}
+    <div class="proofs-row">
+      ${ids.map((id) => `<button type="button" class="proof" data-id="${id}" aria-label="Открыть подтверждение"><img src="/api/proofs/${id}" alt="" loading="lazy" decoding="async"></button>`).join('')}
+      ${own && ids.length < MAX_PROOFS ? `<label class="proof proof-add" title="Добавить фото или скриншот"><input type="file" id="proofIn" accept="image/*" hidden><span>+</span><small>${ids.length ? 'ещё' : 'фото'}</small></label>` : ''}
+    </div>
+    ${own && !ids.length ? '<p class="proofs-note">Добавь фото или скриншоты, которые подтверждают долг: письмо от банка, график платежей, квитанцию. Их увидят все — закрой номера договоров, адреса и чужие данные.</p>' : ''}
+  </div>`;
+}
+function wireProofs(d, own) {
+  view.querySelectorAll('.proof[data-id]').forEach((b) => b.onclick = () => openProof(d, Number(b.dataset.id), own || !!me?.admin));
+  const inp = $('#proofIn');
+  if (inp) inp.onchange = async () => {
+    const f = inp.files[0]; inp.value = '';
+    if (!f) return;
+    const lab = inp.closest('.proof-add'); lab.classList.add('busy');
+    try {
+      const img = await reencode(f);
+      const r = await api(`/debts/${d.id}/proofs`, { image: await readUrl(img) });
+      toast('Добавлено — видно всем'); renderDebt(r.debt);
+    } catch (e) { toast(e.message); lab.classList.remove('busy'); }
+  };
+}
+// Перекодируем в JPEG: убираем EXIF (геометки, модель телефона) и уменьшаем до 1600 px
+async function reencode(file) {
+  if (!/^image\//.test(file.type) && !/\.(jpe?g|png|webp|heic|heif)$/i.test(file.name)) throw new Error('Нужна картинка — фото или скриншот');
+  let bmp;
+  try { bmp = await createImageBitmap(file); } catch { throw new Error('Не получилось открыть картинку — сохрани её как JPG или PNG'); }
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+  const ctx = cv.getContext('2d'); ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height); ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+  for (const q of [0.88, 0.75, 0.6]) {
+    const out = await new Promise((ok) => cv.toBlob(ok, 'image/jpeg', q));
+    if (out && out.size <= 1.9 * 1024 * 1024) return out;
+  }
+  throw new Error('Картинка слишком большая');
+}
+const proofDlg = document.createElement('dialog');
+proofDlg.className = 'proof-dlg'; proofDlg.setAttribute('aria-label', 'Подтверждение долга');
+proofDlg.innerHTML = '<button class="auth-close" type="button" aria-label="Закрыть">✕</button><img alt="Подтверждение долга"><div class="proof-bar"><button class="linkbtn" type="button" data-a="prev">←</button><span></span><button class="linkbtn" type="button" data-a="next">→</button><button class="linkbtn proof-del" type="button" data-a="del">Удалить</button></div>';
+document.body.append(proofDlg);
+proofDlg.onclick = (e) => { if (e.target === proofDlg) proofDlg.close(); };
+proofDlg.querySelector('.auth-close').onclick = () => proofDlg.close();
+function openProof(d, id, canDelete) {
+  const ids = proofIds(d);
+  let i = Math.max(0, ids.indexOf(id));
+  const img = proofDlg.querySelector('img'), cnt = proofDlg.querySelector('.proof-bar span');
+  const show = () => { img.src = '/api/proofs/' + ids[i]; cnt.textContent = ids.length > 1 ? `${i + 1} из ${ids.length}` : ''; };
+  proofDlg.querySelectorAll('[data-a=prev],[data-a=next]').forEach((b) => { b.hidden = ids.length < 2; });
+  proofDlg.querySelector('[data-a=prev]').onclick = () => { i = (i - 1 + ids.length) % ids.length; show(); };
+  proofDlg.querySelector('[data-a=next]').onclick = () => { i = (i + 1) % ids.length; show(); };
+  const del = proofDlg.querySelector('[data-a=del]');
+  del.hidden = !canDelete;
+  del.onclick = async () => {
+    if (!confirm('Удалить это подтверждение?')) return;
+    try { const r = await api(`/proofs/${ids[i]}/delete`, {}); proofDlg.close(); toast('Удалено'); renderDebt(r.debt); } catch (e) { toast(e.message); }
+  };
+  proofDlg.onkeydown = (e) => { if (e.key === 'ArrowRight' && ids.length > 1) { i = (i + 1) % ids.length; show(); } if (e.key === 'ArrowLeft' && ids.length > 1) { i = (i - 1 + ids.length) % ids.length; show(); } };
+  show(); proofDlg.showModal();
+}
+
+/* ---------- История помощи для автора: кто сколько перевёл и чеки ---------- */
+const dt = (ms) => new Date(ms).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+async function toggleHistory(d) {
+  const box = $('#hist'), btn = $('#histBtn');
+  if (!box.hidden) { box.hidden = true; btn.classList.remove('on'); return; }
+  box.hidden = false; btn.classList.add('on');
+  box.innerHTML = '<p class="hist-empty">Загружаю…</p>';
+  let r; try { r = await api(`/debts/${d.id}/history`); } catch (e) { box.innerHTML = `<p class="hist-empty">${esc(e.message)}</p>`; return; }
+  const items = [...r.rows, ...r.reverted].sort((a, b) => b.created_at - a.created_at);
+  if (!items.length) { box.innerHTML = '<p class="hist-empty">Пока никто не помог</p>'; return; }
+  const sum = r.rows.reduce((a, x) => a + x.amount, 0);
+  const badge = (x) => x.status === 'reverted' ? '<span class="hist-b bad">отменён модератором</span>' : x.status === 'flag' ? '<span class="hist-b">на проверке</span>' : '';
+  box.innerHTML = `<div class="hist-sum"><b>${rub(sum)} ₽</b> · ${r.rows.length} ${plural(r.rows.length, 'перевод', 'перевода', 'переводов')}</div>
+    ${items.map((x) => `<div class="hist-row${x.status === 'reverted' ? ' off' : ''}">
+      <div class="hist-top"><b>${x.status === 'reverted' ? '' : '+'}${rub(x.amount)} ₽</b>${badge(x)}<time>${dt(x.created_at)}</time>
+        ${x.rid && x.hasFile ? `<a class="hist-rc" href="/api/debts/${d.id}/receipts/${x.rid}" target="_blank" rel="noopener">${/^image\//.test(x.mime || '') ? 'Скриншот' : 'Чек'}</a>` : x.rid ? '<span class="hist-rc none" title="Файл удалён">чек удалён</span>' : ''}</div>
+      ${x.wish ? `<p class="hist-w">«${esc(x.wish)}»</p>` : ''}
+    </div>`).join('')}
+    <p class="hist-note">Файлы чеков хранятся ${r.keepDays} дней. Имена и почты жертвователей не показываем.</p>`;
+}
+
+/* ---------- Все долги: список с сортировкой ---------- */
+const LIST_SORTS = [['new', 'Свежие'], ['amount', 'Большие суммы'], ['paid', 'Больше собрано'], ['left', 'Почти в ноль']];
+async function listView() {
+  current = null;
+  history.replaceState(null, '', '/#/list');
+  document.title = 'Все долги · в ноль.';
+  const st = { sort: store.get('listSort') || 'new', status: store.get('listStatus') || 'open', offset: 0 };
+  if (!LIST_SORTS.some(([k]) => k === st.sort)) st.sort = 'new';
+  view.innerHTML = `<div class="list">
+    <h1 class="page-h display">Все долги</h1>
+    <div class="list-ctl">
+      <div class="adm-chips" id="lsSort">${LIST_SORTS.map(([k, t]) => `<button class="chip${st.sort === k ? ' on' : ''}" data-v="${k}">${t}</button>`).join('')}</div>
+      <div class="adm-chips" id="lsStatus"><button class="chip${st.status === 'open' ? ' on' : ''}" data-v="open">Открытые</button><button class="chip${st.status === 'closed' ? ' on' : ''}" data-v="closed">Закрытые</button></div>
+    </div>
+    <p class="list-total" id="lsTotal"></p>
+    <div class="list-rows" id="lsRows"></div>
+    <div class="center"><button class="btn ghost" id="lsMore" type="button" hidden>Показать ещё</button></div>
+  </div>`;
+  const rowsBox = $('#lsRows'), more = $('#lsMore');
+  let seq = 0;
+  const load = async (append) => {
+    const my = ++seq;
+    if (!append) { st.offset = 0; rowsBox.classList.add('busy'); }
+    let r; try { r = await api(`/debts?sort=${st.sort}&status=${st.status}&offset=${st.offset}`); } catch (e) { toast(e.message); return; }
+    if (my !== seq || !rowsBox.isConnected) return;
+    rowsBox.classList.remove('busy');
+    $('#lsTotal').textContent = r.total ? `${r.total} ${plural(r.total, 'долг', 'долга', 'долгов')}` : '';
+    const html = r.debts.map((d) => {
+      const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
+      return `<a class="lrow" href="#/d/${d.id}">
+        <div class="lrow-top"><b class="lrow-t">${esc(d.title)}</b><span class="lrow-left">${left ? `${rub(left)} ₽` : '<em>в ноль</em>'}</span></div>
+        <p class="lrow-s">${esc(d.story)}</p>
+        <div class="bar lrow-bar"><i data-w="${pct.toFixed(1)}"></i></div>
+        <div class="lrow-meta"><span>собрано ${rub(d.paid)} из ${rub(d.amount)} ₽</span>${d.helpers ? `<span>${d.helpers} ${plural(d.helpers, 'помог', 'помогли', 'помогли')}</span>` : ''}${d.proofs ? `<span class="lrow-pr" title="Есть подтверждения">📎 ${d.proofs}</span>` : ''}<span>${esc(d.author)} · ${ago(r.now - d.created_at)}</span></div>
+      </a>`;
+    }).join('');
+    if (append) rowsBox.insertAdjacentHTML('beforeend', html); else rowsBox.innerHTML = html || `<p class="lead center">${st.status === 'closed' ? 'Закрытых долгов пока нет' : 'Открытых долгов нет'}</p>`;
+    rowsBox.querySelectorAll('.bar i[data-w]').forEach((x) => { x.style.width = Number(x.dataset.w) + '%'; x.removeAttribute('data-w'); });
+    st.offset += r.debts.length;
+    more.hidden = !r.more;
+  };
+  const chips = (sel, key) => view.querySelectorAll(sel + ' .chip').forEach((c) => c.onclick = () => {
+    view.querySelectorAll(sel + ' .chip').forEach((x) => x.classList.toggle('on', x === c));
+    st[key] = c.dataset.v; store.set(key === 'sort' ? 'listSort' : 'listStatus', c.dataset.v); load(false);
+  });
+  chips('#lsSort', 'sort'); chips('#lsStatus', 'status');
+  more.onclick = () => load(true);
+  load(false);
+}
+
 /* ---------- Роутер ---------- */
 async function route() {
   const h = currentRoute();
   helpMode = false;
-  $('.nav-stats')?.classList.toggle('on', h === '#/stats');
+  document.querySelectorAll('nav .nav-stats').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === h));
   document.body.classList.toggle('on-debt', /^#\/(d\/\d+)?$/.test(h) || h === '#/new');
   window.scrollTo(0, 0);
   let m;
@@ -1055,6 +1199,7 @@ async function route() {
   if (h === '#/new') return newView();
   if (h === '#/me') return meView();
   if (h === '#/stats') return statsView();
+  if (h === '#/list') return listView();
   if (h === '#/admin') return adminView();
   if (h === '#/legal') { // текст оферты / политики отдаёт сервер — оставляем как есть
     if (!view.querySelector('.legal')) { history.replaceState(null, '', '/'); return randomDebt(); }

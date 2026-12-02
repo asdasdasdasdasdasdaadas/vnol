@@ -36,6 +36,7 @@ const MIN_PAY = 10;            // минимальный платёж, ₽
 // Помощь — переводом на карту автора + PDF-чек (проверяется автоматически)
 const RECEIPT_MAX_DAYS = Number(process.env.RECEIPT_MAX_DAYS) || 3; // чеки старше — не принимаем
 const MAX_RECEIPT = 3 * 1024 * 1024; // размер PDF
+const RECEIPT_KEEP_DAYS = 90; // столько хранится файл чека: его видят автор долга (история помощи) и модератор
 const MAX_DEBT = 10_000_000;   // максимальная сумма долга, ₽
 const MAX_OPEN_DEBTS = 1;      // у одного аккаунта — один открытый долг
 const REPORTS_TO_HIDE = Number(process.env.REPORTS_TO_HIDE) || 5; // столько разных жалоб — и долг скрыт до проверки
@@ -240,7 +241,16 @@ try { db.exec('ALTER TABLE receipts ADD COLUMN pdf BLOB'); } catch {}
 try { db.exec('ALTER TABLE receipts ADD COLUMN asked INTEGER'); } catch {}
 try { db.exec('ALTER TABLE receipts ADD COLUMN reviewed_at INTEGER'); } catch {}
 try { db.exec('ALTER TABLE receipts ADD COLUMN mime TEXT'); } catch {} // application/pdf или картинка (скриншот чека)
-db.exec('CREATE INDEX IF NOT EXISTS receipts_status ON receipts(status)'); 
+db.exec('CREATE INDEX IF NOT EXISTS receipts_status ON receipts(status)');
+// Доказательства к долгу: фото и скриншоты, которые автор показывает всем (картинки перекодированы в браузере — без EXIF и геометок)
+db.exec(`CREATE TABLE IF NOT EXISTS proofs (
+  id INTEGER PRIMARY KEY,
+  debt_id INTEGER NOT NULL,
+  mime TEXT NOT NULL,
+  data BLOB NOT NULL,
+  created_at INTEGER NOT NULL
+); CREATE INDEX IF NOT EXISTS proofs_debt ON proofs(debt_id)`);
+const MAX_PROOF = 2 * 1024 * 1024, MAX_PROOFS = 8, PROOF_MIME = ['image/jpeg', 'image/png', 'image/webp'];
 const rubPush = (n) => Math.round(n).toLocaleString('ru-RU').replace(/[\s,]/g, ' ');
 function statsText() {
   const day = Date.now() - 864e5;
@@ -370,7 +380,7 @@ function revertReceipt(rc) {
   });
 }
 // Спорные чеки храним не дольше 30 дней
-setInterval(() => { db.prepare('UPDATE receipts SET pdf = NULL WHERE pdf IS NOT NULL AND created_at < ?').run(Date.now() - 30 * 864e5); }, 36e5).unref();
+setInterval(() => { db.prepare('UPDATE receipts SET pdf = NULL WHERE pdf IS NOT NULL AND created_at < ?').run(Date.now() - RECEIPT_KEEP_DAYS * 864e5); }, 36e5).unref();
 
 // Гость помог, потом вошёл или зарегистрировался — привязываем его помощь к аккаунту
 function claimGuest(userId, guestId) {
@@ -490,6 +500,7 @@ const toInt = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.flo
 const DEBT_SELECT = `
   SELECT d.id, d.title, d.story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.user_id, d.hidden, d.card,
          u.name AS author,
+         (SELECT group_concat(id) FROM (SELECT id FROM proofs WHERE debt_id = d.id ORDER BY id)) AS proofs,
          (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers
   FROM debts d JOIN users u ON u.id = d.user_id`;
 // Показываем только долги с картой для переводов: без неё помочь нельзя. Автор и админ видят свой долг всегда.
@@ -583,7 +594,7 @@ async function api(req, res, url) {
 
   let raw = Buffer.alloc(0);
   if (req.method === 'POST') {
-    try { raw = await readRaw(req, /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
+    try { raw = await readRaw(req, /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/proofs$/.test(url.pathname) ? Math.ceil(MAX_PROOF * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
   }
 
   if (req.method === 'POST') {
@@ -790,7 +801,7 @@ async function api(req, res, url) {
       if (db.prepare('SELECT 1 FROM receipts WHERE sha = ? OR fingerprint = ? OR (op_key IS NOT NULL AND op_key = ?)').get(sha, fingerprint, opKey)) return null;
       const id = newInvoice(user, guestId, d, amount, w.wish);
       db.prepare('INSERT INTO receipts (debt_id, invoice_id, sha, op_key, fingerprint, amount, paid_at, created_at, status, reason, pdf, asked, mime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(d.id, id, sha, opKey, fingerprint, sum, r.at ?? null, Date.now(), flagged ? 'flag' : 'ok', r.reason || null, flagged ? pdf : null, asked > 0 ? asked : null, mime);
+        .run(d.id, id, sha, opKey, fingerprint, sum, r.at ?? null, Date.now(), flagged ? 'flag' : 'ok', r.reason || null, pdf, asked > 0 ? asked : null, mime);
       return id;
     });
     if (!invId) return send(res, 409, { error: 'Этот перевод уже засчитан' });
@@ -831,6 +842,7 @@ async function api(req, res, url) {
       }
       db.prepare('UPDATE fees SET used_by_debt = NULL WHERE used_by_debt = ?').run(d.id);
       db.prepare('DELETE FROM reports WHERE debt_id = ?').run(d.id);
+      db.prepare('DELETE FROM proofs WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM invoices WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM debts WHERE id = ?').run(d.id);
       return { s: 200, d };
@@ -838,6 +850,77 @@ async function api(req, res, url) {
     if (r.s !== 200) return send(res, r.s, { error: r.error });
     notify(`🗑 <b>Долг №${r.d.id} удалён</b> автором\n«${tgEsc(r.d.title)}» · ${uid(user.id)}`);
     return send(res, 200, { ok: true });
+  }
+
+  // Все долги списком: сортировка по сумме, собранному, свежести; открытые или закрытые
+  if (route === 'GET /api/debts') {
+    const q = url.searchParams;
+    const order = { amount: 'd.amount DESC, d.id DESC', paid: 'MIN(d.paid, d.amount) DESC, d.id DESC', new: 'd.id DESC', left: '(d.amount - MIN(d.paid, d.amount)) ASC, d.id DESC' }[q.get('sort')] || 'd.id DESC';
+    const closed = q.get('status') === 'closed';
+    const where = closed ? 'd.paid >= d.amount AND d.hidden = 0' : OPEN;
+    const limit = 20, offset = Math.max(0, Math.min(10_000, toInt(q.get('offset')) || 0));
+    const rows = db.prepare(`SELECT d.id, d.title, substr(d.story, 1, 160) AS story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, u.name AS author,
+        (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers,
+        (SELECT COUNT(*) FROM proofs pr WHERE pr.debt_id = d.id) AS proofs
+      FROM debts d JOIN users u ON u.id = d.user_id WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit + 1, offset);
+    const total = db.prepare(`SELECT COUNT(*) AS c FROM debts d WHERE ${where}`).get().c;
+    return send(res, 200, { debts: rows.slice(0, limit), more: rows.length > limit, total, now: Date.now() });
+  }
+
+  // Доказательства к долгу: добавить (автор), удалить (автор или админ), посмотреть (все, кто видит долг)
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/proofs$/))) {
+    if (!user) return needAuth();
+    if (limited(`proof:${user.id}`, 30, 36e5)) return tooMany(res);
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
+    const buf = typeof body.image === 'string' ? Buffer.from(body.image.replace(/^data:[^,]*,/, ''), 'base64') : null;
+    if (!buf || buf.length < 100) return send(res, 400, { error: 'Прикрепи картинку' });
+    if (buf.length > MAX_PROOF) return send(res, 400, { error: 'Картинка больше 2 МБ' });
+    const mime = imageKind(buf);
+    if (!PROOF_MIME.includes(mime)) return send(res, 400, { error: 'Нужна картинка JPG, PNG или WebP' });
+    const ok = tx(() => {
+      if (db.prepare('SELECT COUNT(*) AS c FROM proofs WHERE debt_id = ?').get(d.id).c >= MAX_PROOFS) return false;
+      db.prepare('INSERT INTO proofs (debt_id, mime, data, created_at) VALUES (?, ?, ?, ?)').run(d.id, mime, buf, Date.now());
+      return true;
+    });
+    if (!ok) return send(res, 400, { error: `Не больше ${MAX_PROOFS} доказательств к одному долгу — удали лишнее` });
+    notify(`📎 <b>Доказательство к долгу №${d.id}</b> · ${uid(user.id)}\n${PUBLIC_URL}/d/${d.id}`);
+    return send(res, 200, { debt: publicDebt(d.id) });
+  }
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/proofs\/(\d{1,12})\/delete$/))) {
+    if (!user) return needAuth();
+    const pr = db.prepare('SELECT p.id, p.debt_id, d.user_id FROM proofs p JOIN debts d ON d.id = p.debt_id WHERE p.id = ?').get(Number(m[1]));
+    if (!pr || (pr.user_id !== user.id && !isAdmin(user))) return send(res, 404, { error: 'Не найдено' });
+    db.prepare('DELETE FROM proofs WHERE id = ?').run(pr.id);
+    return send(res, 200, { debt: publicDebt(pr.debt_id) });
+  }
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/proofs\/(\d{1,12})$/))) {
+    const pr = db.prepare('SELECT id, debt_id, mime, data FROM proofs WHERE id = ?').get(Number(m[1]));
+    if (!pr || !PROOF_MIME.includes(pr.mime) || !visibleDebt(pr.debt_id, user)) return send(res, 404, { error: 'Не найдено' });
+    res.writeHead(200, { 'Content-Type': pr.mime, 'Content-Length': pr.data.length, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600',
+      'Content-Security-Policy': "sandbox; default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin' });
+    return res.end(pr.data);
+  }
+
+  // История помощи для автора долга (и админа): суммы, пожелания, статус и файл чека
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/history$/))) {
+    if (!user) return needAuth();
+    const d = db.prepare('SELECT id, user_id FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || (d.user_id !== user.id && !isAdmin(user))) return send(res, 404, { error: 'Нет такого долга' });
+    const rows = db.prepare(`SELECT p.id, p.amount, p.wish, p.created_at, r.id AS rid, r.status, r.amount AS receipt_amount, r.paid_at,
+        r.pdf IS NOT NULL AS hasFile, r.mime
+      FROM payments p LEFT JOIN receipts r ON r.invoice_id = p.invoice_id WHERE p.debt_id = ? ORDER BY p.id DESC LIMIT 500`).all(d.id);
+    const reverted = db.prepare(`SELECT id AS rid, amount, created_at, 'reverted' AS status FROM receipts WHERE debt_id = ? AND status = 'reverted' ORDER BY id DESC LIMIT 100`).all(d.id);
+    return send(res, 200, { rows, reverted, keepDays: RECEIPT_KEEP_DAYS, now: Date.now() });
+  }
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/receipts\/(\d{1,12})$/))) {
+    if (!user) return needAuth();
+    const rc = db.prepare('SELECT r.id, r.pdf, r.mime, d.user_id FROM receipts r JOIN debts d ON d.id = r.debt_id WHERE r.id = ? AND r.debt_id = ?').get(Number(m[2]), Number(m[1]));
+    if (!rc || (rc.user_id !== user.id && !isAdmin(user))) return send(res, 404, { error: 'Не найдено' });
+    if (!rc.pdf) return send(res, 404, { error: 'Файл чека уже удалён' });
+    const mt = rc.mime || 'application/pdf';
+    res.writeHead(200, { 'Content-Type': mt, 'X-Content-Type-Options': 'nosniff', 'Content-Disposition': `inline; filename="receipt-${rc.id}.${{ 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic' }[mt] || 'pdf'}"`, 'Cache-Control': 'no-store', 'Content-Security-Policy': "sandbox; default-src 'none'" });
+    return res.end(rc.pdf);
   }
 
   // Пожелания к долгу (без имён — только текст, сумма и время)
@@ -906,7 +989,7 @@ async function api(req, res, url) {
     if (!rc) return send(res, 404, { error: 'Нет такого чека' });
     if (rc.status === 'reverted') return send(res, 400, { error: 'Зачисление уже отменено' });
     if (m[2] === 'ok') {
-      db.prepare("UPDATE receipts SET status = 'ok', pdf = NULL, reviewed_at = ? WHERE id = ?").run(Date.now(), rc.id);
+      db.prepare("UPDATE receipts SET status = 'ok', reviewed_at = ? WHERE id = ?").run(Date.now(), rc.id);
       return send(res, 200, { ok: true });
     }
     const out = revertReceipt(rc);
