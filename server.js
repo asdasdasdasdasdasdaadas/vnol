@@ -304,7 +304,7 @@ function grantFees(userId) {
     bonus -= POST_FEE;
   }
   let acc = bonus, batch = [];
-  for (const inv of pool) {
+  for (const inv of PAID_POST ? [] : pool) {
     acc += inv.amount; batch.push(inv.id);
     if (acc >= POST_FEE || inv.earn_post === 2) {
       db.prepare('INSERT OR IGNORE INTO fees (user_id, invoice_id, created_at) VALUES (?, ?, ?)').run(userId, inv.id, Date.now());
@@ -317,6 +317,7 @@ function grantFees(userId) {
 }
 // Сколько уже накоплено к праву выложить долг (аккаунт или гость)
 function creditOf(userId, guestId) {
+  if (PAID_POST) return 0;
   const where = userId ? 'user_id = ?' : 'user_id IS NULL AND guest_id = ?';
   const key = userId || guestId;
   if (!key) return 0;
@@ -326,6 +327,7 @@ function creditOf(userId, guestId) {
 }
 // Заработал ли этот счёт право (для ответа после оплаты)
 function earnedBy(inv) {
+  if (PAID_POST) return false;
   if (!inv.earn_post || inv.status !== 'paid') return false;
   if (inv.user_id) return !!db.prepare('SELECT 1 FROM fees WHERE invoice_id = ?').get(inv.id);
   return creditOf(null, inv.guest_id) >= POST_FEE; // гость: засчитается после регистрации
@@ -487,6 +489,9 @@ const VERIFY_ON = !!(TBANK.key && TBANK.password);
 const VERIFY_PRICE = Number(process.env.VERIFY_PRICE) || 99;
 // Платная публикация: вместо помощи чужому долгу можно оплатить публикацию — защита от спама и фейков
 const PUBLISH_PRICE = Number(process.env.PUBLISH_PRICE) || 189;
+// Публикация только платная (когда подключён эквайринг): помощь другим долгам больше не даёт права выложить свой.
+// Уже заработанные раньше права и права, выданные админом, остаются в силе.
+const PAID_POST = VERIFY_ON && process.env.PAID_POST !== '0';
 try { db.exec('ALTER TABLE fees ADD COLUMN promo_id INTEGER'); } catch {} // право куплено (платёж promos.id)
 // Подпись запросов и уведомлений Т-Банка: значения полей верхнего уровня (кроме Token и вложенных объектов) + Password,
 // отсортированные по имени поля, склеиваются и хэшируются SHA-256
@@ -773,7 +778,7 @@ async function api(req, res, url) {
   }
 
   if (route === 'GET /api/me') {
-    const cfg = { fee: POST_FEE, minPay: MIN_PAY, verifyPrice: VERIFY_ON ? VERIFY_PRICE : null, publishPrice: VERIFY_ON ? PUBLISH_PRICE : null };
+    const cfg = { fee: POST_FEE, minPay: MIN_PAY, verifyPrice: VERIFY_ON ? VERIFY_PRICE : null, publishPrice: VERIFY_ON ? PUBLISH_PRICE : null, paidPost: PAID_POST };
     if (!user) {
       let gid = guestIdOf(req);
       if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); } // чтобы выбранный долг не менялся
@@ -782,7 +787,7 @@ async function api(req, res, url) {
     }
     const open = openDebtOf(user.id);
     return send(res, 200, { user: { id: user.id, name: user.name, openDebt: open ? open.id : null, admin: isAdmin(user) || undefined,
-      canPost: !open && (!!unusedFee(user.id) || nobodyToHelp(user.id)) }, ...cfg, entryId: entryDebt(user.id)?.id || null, credit: creditOf(user.id) });
+      canPost: !open && (!!unusedFee(user.id) || (!PAID_POST && nobodyToHelp(user.id))) }, ...cfg, entryId: entryDebt(user.id)?.id || null, credit: creditOf(user.id) });
   }
 
   // Публикация долга
@@ -803,13 +808,13 @@ async function api(req, res, url) {
     const id = tx(() => {
       if (db.prepare('SELECT COUNT(*) AS c FROM debts WHERE user_id = ? AND paid < amount').get(user.id).c >= MAX_OPEN_DEBTS) return -1;
       const fee = unusedFee(user.id);
-      if (!fee && !nobodyToHelp(user.id)) return null;
+      if (!fee && (PAID_POST || !nobodyToHelp(user.id))) return null;
       const r = db.prepare('INSERT INTO debts (user_id, title, story, amount, card, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(user.id, title, story, amount, card, Date.now());
       if (fee) db.prepare('UPDATE fees SET used_by_debt = ? WHERE id = ? AND used_by_debt IS NULL').run(r.lastInsertRowid, fee.id);
       return Number(r.lastInsertRowid);
     });
     if (id === -1) return send(res, 400, { error: 'У тебя уже есть открытый долг. Новый можно выложить, когда этот закроется (или удали его, пока нет пополнений)' });
-    if (!id) return send(res, 402, { error: `Сначала помоги любому чужому долгу от ${POST_FEE} ₽${VERIFY_ON ? ` или оплати публикацию ${PUBLISH_PRICE} ₽` : ''} — и сможешь выложить свой` });
+    if (!id) return send(res, 402, { error: PAID_POST ? `Сначала оплати публикацию — ${PUBLISH_PRICE} ₽` : `Сначала помоги любому чужому долгу от ${POST_FEE} ₽ — и сможешь выложить свой` });
     logConsent(req, user.id, ['public', 'truth', 'card_public'], id);
     notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${uid(user.id)}\n${PUBLIC_URL}/d/${id}`);
     return send(res, 200, { id });
@@ -1038,13 +1043,13 @@ async function api(req, res, url) {
     return res.end(v.data);
   }
 
-  // Платная публикация: оплатить право выложить долг (вместо помощи чужому долгу)
+  // Платная публикация: оплатить право выложить долг
   if (route === 'POST /api/publish/pay') {
     if (!VERIFY_ON) return send(res, 503, { error: 'Оплата пока недоступна' });
     if (!user) return needAuth();
     if (limited(`pubpay:${user.id}`, 10, 36e5)) return tooMany(res);
     if (openDebtOf(user.id)) return send(res, 400, { error: 'У тебя уже есть открытый долг' });
-    if (unusedFee(user.id)) return send(res, 400, { error: 'Ты уже можешь выложить долг — бесплатно' });
+    if (unusedFee(user.id)) return send(res, 400, { error: 'Ты уже можешь выложить долг — оплачивать не нужно' });
     const email = db.prepare('SELECT email FROM users WHERE id = ?').get(user.id)?.email;
     const amount = PUBLISH_PRICE * 100;
     const orderId = `p${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
@@ -1318,7 +1323,7 @@ async function api(req, res, url) {
       credit: creditOf(u.id), fees, openDebt: open ? open.id : null,
       debts: db.prepare('SELECT COUNT(*) AS c FROM debts WHERE user_id = ?').get(u.id).c,
       given: db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE user_id = ?').get(u.id).s,
-      canPost: !open && (fees > 0 || nobodyToHelp(u.id)) }, fee: POST_FEE });
+      canPost: !open && (fees > 0 || (!PAID_POST && nobodyToHelp(u.id))) }, fee: POST_FEE });
   }
 
   // Модерация: скрыть или вернуть долг (только для почт из ADMIN_EMAILS)

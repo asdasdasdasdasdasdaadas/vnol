@@ -42,13 +42,13 @@ function toast(msg) {
 }
 
 const fmtCard = (c) => String(c || '').replace(/(\d{4})(?=\d)/g, '$1 ');
-let verifyPrice = null, publishPrice = null;
+let verifyPrice = null, publishPrice = null, paidPost = false;
 const VERIFIED_ICON = '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 1.8l2.1 1.6 2.6-.2.8 2.5 2.2 1.4-.9 2.5.9 2.5-2.2 1.4-.8 2.5-2.6-.2L10 18.2l-2.1-1.6-2.6.2-.8-2.5-2.2-1.4.9-2.5-.9-2.5 2.2-1.4.8-2.5 2.6.2z" fill="currentColor"/><path d="M6.6 10.2l2.3 2.3 4.5-4.7" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; publishPrice = r.publishPrice || null;
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost;
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   const listLink = `<a class="nav-stats nav-list" href="#/list" aria-label="Все долги"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="8.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="13.5" width="10" height="3" rx="1.2"/></svg><span>Все долги</span></a>`;
@@ -522,9 +522,8 @@ async function newView() {
     });
   }
   if (me.openDebt) { toast('У тебя уже есть открытый долг — новый можно выложить, когда он закроется'); location.hash = '#/d/' + me.openDebt; return; }
-  if (!me.canPost && publishPrice && !newView.help) return publishChoice();
+  if (!me.canPost && paidPost) return publishChoice();
   if (!me.canPost) {
-    newView.help = false;
     helpMode = true; current = null;
     if (entryId) { try { return renderDebt((await api('/debts/' + entryId)).debt); } catch {} }
     return randomDebt();
@@ -533,7 +532,7 @@ async function newView() {
   document.title = 'Выложить долг · в ноль.';
   document.body.classList.remove('on-debt'); // форма длиннее экрана — футер не прибиваем
   view.innerHTML = `<div class="narrow">
-    <div class="steps"><span class="done">1 · Помог ✓</span><span class="on">2 · Долг</span></div>
+    <div class="steps"><span class="done">${paidPost ? '1 · Оплачено ✓' : '1 · Помог ✓'}</span><span class="on">2 · Долг</span></div>
     <h1 class="page-h display">Твой долг<em>.</em></h1>
     <form id="f">
       <label>Сколько, ₽<input class="field big" name="amount" inputmode="numeric" maxlength="12" placeholder="25 000" required></label>
@@ -1412,46 +1411,47 @@ function wireVerify(d) {
   };
 }
 
-/* ---------- Как выложить долг: помочь другому или оплатить публикацию ---------- */
+/* ---------- Выложить долг: оплата публикации ---------- */
 function publishChoice() {
   history.replaceState(null, '', '/#/new');
   document.title = 'Выложить долг · в ноль.';
   document.body.classList.remove('on-debt');
-  const need = Math.max(minPay, fee - credit);
-  view.innerHTML = `<div class="narrow pchoice">
-    <h1 class="page-h display">Выложить долг<em>.</em></h1>
-    <p class="lead">Выбери, как получить место в ленте.</p>
-    <div class="pc-opts">
-      <button class="pc-opt" id="pcHelp" type="button">
-        <span class="pc-tag free">Бесплатно для сайта</span>
-        <b>Помоги чужому долгу</b>
-        <span class="pc-sum">${credit > 0 ? `ещё ${rub(need)} ₽` : `от ${rub(fee)} ₽`}</span>
-        <span class="pc-txt">Переведи любую сумму от ${rub(fee)} ₽ напрямую другому человеку. Деньги уходят ему, не сайту.</span>
-        <span class="pc-go">Выбрать долг →</span>
-      </button>
-      <button class="pc-opt pay" id="pcPay" type="button">
-        <span class="pc-tag">Сразу</span>
-        <b>Оплати публикацию</b>
-        <span class="pc-sum">${rub(publishPrice)} ₽</span>
-        <span class="pc-txt">Выложишь долг сразу после оплаты — картой на странице Т-Банка.</span>
-        <span class="pc-go">Оплатить ${rub(publishPrice)} ₽ →</span>
-      </button>
+  const I = {
+    bot: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="8" width="14" height="11" rx="3" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 4.5V8M9.5 13h.01M14.5 13h.01M9.5 16.2h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M4 4l16 16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>',
+    eye: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" fill="none" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7"/></svg>',
+    hands: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7.5-4.4-7.5-10A4.3 4.3 0 0 1 12 7.4 4.3 4.3 0 0 1 19.5 10c0 5.6-7.5 10-7.5 10z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg>',
+  };
+  view.innerHTML = `<div class="narrow paywall">
+    <div class="pw-card">
+      <div class="pw-glow" aria-hidden="true"></div>
+      <span class="pw-kicker">Публикация долга</span>
+      <h1 class="pw-h display">Выложи свой долг<br>за&nbsp;<em>${rub(publishPrice)}&nbsp;₽</em></h1>
+      <p class="pw-sub">Один раз — и твоя история в ленте, пока долг не закроется в ноль.</p>
+      <ul class="pw-list">
+        <li><i>✓</i>Страница долга с историей, подтверждениями и картой для переводов</li>
+        <li><i>✓</i>Место в ленте и в списке всех долгов</li>
+        <li><i>✓</i>Переводы приходят напрямую тебе — сайт не берёт процент</li>
+        <li><i>✓</i>Уведомления о каждой помощи и история с чеками</li>
+      </ul>
+      <button class="pw-btn" id="pcPay" type="button"><span>Оплатить ${rub(publishPrice)} ₽</span><span class="pw-arrow">→</span></button>
+      <p class="pw-secure">${VI.lock}<span>Оплата картой на защищённой странице Т-Банка. Сайт данные карты не видит. Чек придёт на почту.</span></p>
+      <p class="vbox-err pc-err" role="alert"></p>
     </div>
-    <div class="pc-why">
-      <span class="vshield">${VI.shield}</span>
-      <div>
-        <b>Зачем плата — защита от спама</b>
-        <p>Если выкладывать долги бесплатно и без условий, ленту быстро заполняют фейки и мошенники: им ничего не стоит завести десятки выдуманных историй. Небольшой порог — помощь другому или ${rub(publishPrice)} ₽ — делает такой обман невыгодным. Поэтому в ленте остаются настоящие люди, и им охотнее помогают.</p>
-        <p class="pc-small">Плата за публикацию — услуга сайта: она идёт на модерацию и сервер и не засчитывается в сумму долга. Твои переводы и помощь от людей сайт не трогает.</p>
+    <div class="pw-why">
+      <h2>Почему публикация платная</h2>
+      <p class="pw-why-lead">Это защита от спама. Когда выложить долг ничего не стоит, ленту за день заваливают выдуманными историями — и настоящим людям перестают верить.</p>
+      <div class="pw-reasons">
+        <div><span>${I.bot}</span><b>Нет фейкам</b><p>Мошеннику невыгодно платить за десятки выдуманных историй</p></div>
+        <div><span>${I.eye}</span><b>Чистая лента</b><p>Меньше мусора — каждый долг видно, и модератор успевает проверять</p></div>
+        <div><span>${I.hands}</span><b>Больше доверия</b><p>Людям спокойнее помогать, когда в ленте только настоящие истории</p></div>
       </div>
+      <p class="pw-fine">${rub(publishPrice)} ₽ — плата сайту за размещение, она идёт на модерацию и сервер и не засчитывается в сумму долга. Не выложил долг после оплаты — вернём по письму в поддержку. <a href="/offer" target="_blank">Условия</a></p>
     </div>
-    <p class="vbox-err pc-err" role="alert"></p>
   </div>`;
-  $('#pcHelp').onclick = () => { newView.help = true; newView(); };
   $('#pcPay').onclick = async () => {
-    const b = $('#pcPay'); b.disabled = true; b.querySelector('.pc-go').textContent = 'Переходим к оплате…'; $('.pc-err').textContent = '';
+    const b = $('#pcPay'); b.disabled = true; b.querySelector('span').textContent = 'Переходим к оплате…'; $('.pc-err').textContent = '';
     try { location.href = (await api('/publish/pay', {})).url; }
-    catch (e) { $('.pc-err').textContent = e.message; b.disabled = false; b.querySelector('.pc-go').textContent = `Оплатить ${rub(publishPrice)} ₽ →`; }
+    catch (e) { $('.pc-err').textContent = e.message; b.disabled = false; b.querySelector('span').textContent = `Оплатить ${rub(publishPrice)} ₽`; }
   };
 }
 // Возврат со страницы оплаты банка
