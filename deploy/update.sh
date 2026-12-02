@@ -22,6 +22,16 @@ node --check "$TMP/src/server.js"
 rsync -a --delete --exclude .git "$TMP/src"/ $APP_DIR/
 chown -R root:root $APP_DIR && chmod -R go-w $APP_DIR
 
+# Caddy: старый лимит 64KB не пропускал PDF-чеки — поднимаем до 5MB (один раз, только наш Caddyfile)
+CADDYFILE=/etc/caddy/Caddyfile
+if [[ -f $CADDYFILE ]] && grep -q "# managed-by-vnol" $CADDYFILE && grep -qE "max_size[[:space:]]+64KB" $CADDYFILE; then
+  echo "▸ Поднимаю лимит размера запроса в Caddy до 5MB (для PDF-чеков)…"
+  cp $CADDYFILE "$CADDYFILE.bak.$(date +%s)"
+  sed -i -E "s/max_size[[:space:]]+64KB/max_size 5MB/" $CADDYFILE
+  if caddy validate --config $CADDYFILE --adapter caddyfile >/dev/null 2>&1; then systemctl reload caddy
+  else echo "Caddyfile не прошёл проверку — смотри $CADDYFILE" >&2; fi
+fi
+
 echo "▸ Перезапускаю…"
 systemctl restart $APP
 sleep 2

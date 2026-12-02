@@ -206,8 +206,8 @@ fi
 $DOMAIN {
 	encode zstd gzip
 	reverse_proxy 127.0.0.1:$PORT   # Caddy сам ставит X-Forwarded-For с реальным IP
-	request_body {
-		max_size 64KB
+	request_body { # 5MB — для PDF-чеков (до 3 МБ); точные лимиты по маршрутам держит сам сервер
+		max_size 5MB
 	}
 	header -Server
 	log {

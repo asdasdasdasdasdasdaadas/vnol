@@ -33,7 +33,7 @@ async function api(path, body) {
     ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), credentials: 'same-origin' }
     : { credentials: 'same-origin' });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw Object.assign(new Error(data.error || 'Ошибка'), { status: r.status });
+  if (!r.ok) throw Object.assign(new Error(data.error || (r.status === 413 ? 'Файл слишком большой' : r.status === 429 ? 'Слишком часто — попробуй чуть позже' : `Ошибка ${r.status}`)), { status: r.status });
   return data;
 }
 function toast(msg) {
@@ -408,7 +408,7 @@ $('#xferSubmit').onclick = async () => {
   try {
     const wish = ($('#wish')?.value || '').trim();
     const r = await api(`/debts/${xferDebt.id}/receipt`, wish ? { pdf: xferPdf, amount: sum, wish } : { pdf: xferPdf, amount: sum });
-    closeXfer();
+    closeXfer(); btn.disabled = false; btn.textContent = 'Отправить чек';
     afterPaid({ debt: r.debt, amount: r.paid, earnedPost: r.earnedPost, guest: r.guest });
   } catch (err) {
     $('#xferErr').textContent = err.message;
