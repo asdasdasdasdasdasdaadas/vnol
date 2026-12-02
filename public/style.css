@@ -144,6 +144,8 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px; flex-wr
   nav .nav-me { display: none; }
   nav .nav-stats span { display: none; }
   nav .nav-stats { padding: 8px 10px; }
+  nav .nav-tg span { display: none; }
+  nav .nav-tg { padding: 8px; }
   nav a, nav button { padding: 8px 12px; }
   .pay { border-radius: 28px; padding: 8px; gap: 6px; }
   .chip, .input-sum, .btn { height: 46px; }
@@ -152,6 +154,18 @@ footer .wrap { display: flex; justify-content: space-between; gap: 12px; flex-wr
   footer { display: none; }
   .input-sum { flex: 1; min-width: 120px; }
   footer .wrap { justify-content: center; text-align: center; }
+}
+@media (max-width: 400px) {
+  header .wrap { gap: 8px; }
+  nav { gap: 2px; }
+  nav a, nav button { padding: 8px 9px; font-size: 14px; }
+  nav .cta { padding: 8px 12px; }
+  nav .nav-stats, nav .nav-tg { padding: 8px 6px; }
+  .logo { font-size: 19px; }
+  header .wrap { padding-left: 16px; padding-right: 16px; }
+}
+@media (max-width: 380px) {
+  nav .cta-x { display: none; }
 }
 
 /* Без inline-стилей (строгий CSP) */
@@ -244,13 +258,15 @@ dialog#share[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .chart-sum { white-space: nowrap; }
 @media (max-width: 560px) { .chart-h { flex-direction: column; gap: 6px; } }
 nav .nav-stats { display: inline-flex; align-items: center; gap: 7px; }
+nav .nav-tg { display: inline-flex; align-items: center; gap: 7px; }
+nav .nav-tg svg { flex: none; }
 nav .nav-stats svg { fill: currentColor; opacity: .85; }
 nav .nav-stats.on { color: var(--green-deep); background: var(--green-soft); }
 /* ---------- Подвал и юридические страницы ---------- */
 .f-op { flex-basis: 100%; order: 3; font-size: 12px; opacity: .85; }
 .f-op a { color: inherit; }
 .f-risk { flex-basis: 100%; order: 4; font-size: 12px; opacity: .85; }
-body.on-debt footer .f-risk { display: none; }
+body.on-debt footer .f-risk, body.on-debt footer .f-tg { display: none; }
 .xfer-risk { font-size: 12.5px; line-height: 1.45; color: var(--muted); margin: 10px 0 4px; }
 .xfer-risk a { color: inherit; }
 .f-links { display: flex; gap: 18px; flex-wrap: wrap; }

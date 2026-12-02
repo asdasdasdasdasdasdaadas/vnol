@@ -49,9 +49,10 @@ async function loadMe() {
   me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || [];
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
+  const tgLink = `<a class="nav-tg" href="https://t.me/vnolapp" target="_blank" rel="noopener" aria-label="Наш Telegram-канал" title="Наш Telegram-канал"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#2AABEE"/><path d="M5.4 11.7l11.6-4.5c.54-.2 1 .13.83.94l-2 9.3c-.15.66-.54.82-1.1.51l-3-2.2-1.45 1.4c-.16.16-.3.3-.6.3l.21-3.05 5.55-5c.24-.21-.05-.33-.37-.12l-6.86 4.32-2.95-.92c-.64-.2-.65-.64.14-.95z" fill="#fff"/></svg><span>Наш канал</span></a>`;
   nav.innerHTML = me
-    ? `${statsLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить долг</a>`
-    : `${statsLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить долг</a>`;
+    ? `${statsLink}${tgLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`
+    : `${statsLink}${tgLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`;
   if (me) $('#out').onclick = async () => { await disablePush(); await api('/logout', {}); await loadMe(); history.replaceState(null, '', '/'); current = null; route(); };
   else $('#loginBtn').onclick = () => openAuth({ mode: 'login' });
 }
