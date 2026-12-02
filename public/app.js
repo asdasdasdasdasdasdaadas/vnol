@@ -154,14 +154,14 @@ function renderDebt(d, path) {
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
     <div class="wishes" id="wishes" hidden></div>
+    ${own || ownGuest || closed ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
     ${ownGuest ? '<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы вывести собранное.</p>' : own ? '<div id="payoutBox"></div>' : closed ? '' : `
     <div class="pay">
       ${[...new Set([...(helpMode && credit > 0 && credit < fee ? [Math.max(minPay, fee - credit)] : []), 100, 500, 1000])].filter((v) => v <= left).slice(0, 3).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
       <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
+      <button class="chip wish-open" id="wishOpen" type="button" title="Оставить пожелание автору" aria-label="Оставить пожелание автору"><svg viewBox="0 0 20 20" width="19" height="19" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 14H9l-4 3v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M7 8.3h6M7 10.8h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
       <button class="btn" id="payBtn">Погасить</button>
-    </div>
-    <div class="wish-row"><button class="linkbtn wish-open" id="wishOpen" type="button">＋ оставить пожелание</button>
-      <input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — увидят все, без твоего имени" aria-label="Пожелание автору" hidden></div>`}
+    </div>`}
     <div class="flip">
       <button id="rndBtn">Случайный ↻</button>
       <button id="nextBtn" class="primary">Следующий долг →</button>
@@ -174,7 +174,13 @@ function renderDebt(d, path) {
 
   if (own) loadPayout(d);
   loadWishes(d);
-  if ($('#wishOpen')) $('#wishOpen').onclick = () => { $('#wishOpen').hidden = true; const w = $('#wish'); w.hidden = false; w.focus(); };
+  // поле пожелания встаёт на место «пузыря» с пожеланиями — страница не растёт
+  if ($('#wishOpen')) $('#wishOpen').onclick = () => {
+    const w = $('#wish'), open = w.hidden;
+    w.hidden = !open; $('#wishOpen').classList.toggle('on', open);
+    const box = $('#wishes'); if (box) box.classList.toggle('away', open);
+    if (open) w.focus();
+  };
   if ($('#wish')) $('#wish').onkeydown = (e) => { if (e.key === 'Enter') pay(); };
   if ($('#repBtn')) $('#repBtn').onclick = () => openReport(d);
   if ($('#modBtn')) $('#modBtn').onclick = () => moderate(d);
@@ -184,11 +190,11 @@ function renderDebt(d, path) {
   $('#rndBtn').onclick = randomDebt;
   const sum = $('#sum');
   if (!sum) return;
-  view.querySelectorAll('.chip').forEach((c) => c.onclick = () => {
-    view.querySelectorAll('.chip').forEach((x) => x.classList.remove('on'));
+  view.querySelectorAll('.chip[data-v]').forEach((c) => c.onclick = () => {
+    view.querySelectorAll('.chip[data-v]').forEach((x) => x.classList.remove('on'));
     c.classList.add('on'); sum.value = c.dataset.v;
   });
-  sum.oninput = () => { sum.value = sum.value.replace(/\D/g, '').slice(0, 9); view.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x.dataset.v === sum.value)); };
+  sum.oninput = () => { sum.value = sum.value.replace(/\D/g, '').slice(0, 9); view.querySelectorAll('.chip[data-v]').forEach((x) => x.classList.toggle('on', x.dataset.v === sum.value)); };
   sum.onkeydown = (e) => { if (e.key === 'Enter') pay(); };
   $('#payBtn').onclick = pay;
 }
@@ -243,18 +249,26 @@ async function loadWishes(d) {
   if (!box || current !== d || !r.wishes.length) return;
   const list = r.wishes, skew = Date.now() - r.now;
   let i = 0;
+  const QUOTE = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M9.5 6C6.5 7 5 9.4 5 12.6V18h5.5v-5.5H8c0-2 .8-3.3 2.4-4.1L9.5 6Zm9 0c-3 1-4.5 3.4-4.5 6.6V18h5.5v-5.5H17c0-2 .8-3.3 2.4-4.1L18.5 6Z" fill="currentColor"/></svg>';
+  box.innerHTML = `<span class="wish-ico">${QUOTE}</span><div class="wish-body"></div>${list.length > 1 ? '<div class="wish-dots" aria-hidden="true"></div>' : ''}`;
+  const body = box.querySelector('.wish-body'), dots = box.querySelector('.wish-dots');
   const show = () => {
-    const w = list[i % list.length];
-    box.innerHTML = `<span class="wish-q">«${esc(w.text)}»</span><span class="wish-meta">+${rub(w.amount)} ₽ · ${ago(Date.now() - skew - w.created_at)}${list.length > 1 ? ` · ${(i % list.length) + 1}/${list.length}` : ''}</span>${me?.admin ? `<button class="wish-del" data-id="${w.id}" title="Убрать пожелание" aria-label="Убрать пожелание">✕</button>` : ''}`;
-    box.classList.remove('in'); void box.offsetWidth; box.classList.add('in');
-    const del = box.querySelector('.wish-del');
+    const n = i % list.length, w = list[n];
+    body.innerHTML = `<p class="wish-q">${esc(w.text)}</p>
+      <div class="wish-meta"><b>+${rub(w.amount)} ₽</b><span>${ago(Date.now() - skew - w.created_at)}</span>${me?.admin ? `<button class="wish-del" title="Убрать пожелание" aria-label="Убрать пожелание">убрать</button>` : ''}</div>`;
+    body.classList.remove('in'); void body.offsetWidth; body.classList.add('in');
+    if (dots) { // не больше 5 точек: «окно» вокруг текущего
+      const k = Math.min(5, list.length), start = Math.max(0, Math.min(n - 2, list.length - k));
+      dots.innerHTML = Array.from({ length: k }, (_, t) => `<i class="${start + t === n ? 'on' : ''}"></i>`).join('');
+    }
+    const del = body.querySelector('.wish-del');
     if (del) del.onclick = async (e) => {
       e.stopPropagation();
       if (!confirm('Убрать это пожелание?')) return;
       try { await api(`/admin/wishes/${w.id}/delete`, {}); toast('Пожелание убрано'); loadWishes(d); } catch (err) { toast(err.message); }
     };
   };
-  box.hidden = false; box.title = list.length > 1 ? 'Нажми — следующее пожелание' : '';
+  box.hidden = false; if (!$('#wish')?.hidden) box.classList.add('away'); box.title = list.length > 1 ? 'Нажми — следующее пожелание' : '';
   box.onclick = () => { i++; show(); };
   show();
   if (list.length > 1) wishTimer = setInterval(() => { if (!box.isConnected) return clearInterval(wishTimer); i++; show(); }, 6000);
