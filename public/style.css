@@ -542,3 +542,11 @@ body.on-debt main { padding-bottom: 34px; }
 .xfer-memo .xfer-card span { font: 500 16px/1.3 Inter, system-ui, sans-serif; letter-spacing: 0; white-space: normal; }
 .xfer-memo-h { display: block; font-size: 12.5px; line-height: 1.45; color: var(--muted); margin-top: 6px; }
 .adm-entry .adm-hours { max-width: 110px; }
+
+/* продвижение */
+.promo-tag { display: inline-block; vertical-align: middle; margin: 0 8px 2px 0; padding: 2px 9px; border-radius: 999px; font: 500 12px/1.5 Inter, sans-serif; letter-spacing: 0; color: #13773f; background: #daf2e3; }
+.promo { margin-top: 14px; text-align: center; }
+.promo-body { margin-top: 10px; }
+.promo-note { font-size: 13px; color: var(--muted); margin: 0 auto 10px; max-width: 440px; line-height: 1.4; }
+.promo-opts { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; }
+.promo-err { color: #c0392b; font-size: 13px; min-height: 1em; margin-top: 8px; }

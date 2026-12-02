@@ -445,6 +445,57 @@ function startSession(req, res, userId) {
   claimGuest(userId, gid);
 }
 
+// ---------- Платное продвижение (эквайринг Т-Банка) ----------
+try { db.exec('ALTER TABLE debts ADD COLUMN bumped_at INTEGER'); } catch {}  // «Поднять»: в ленте «Свежие» долг как будто выложен сейчас
+try { db.exec('ALTER TABLE debts ADD COLUMN top_until INTEGER'); } catch {}  // «В топ»: закреплён наверху списка до этого времени
+db.exec(`CREATE TABLE IF NOT EXISTS promos (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  order_id TEXT NOT NULL UNIQUE,
+  payment_id TEXT,
+  debt_id INTEGER NOT NULL,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,                 -- up | top
+  amount INTEGER NOT NULL,            -- в копейках
+  status TEXT NOT NULL DEFAULT 'new', -- new · authorized · confirmed · refunded · canceled
+  bank_status TEXT,
+  created_at INTEGER NOT NULL,
+  paid_at INTEGER,
+  until INTEGER
+)`);
+const TBANK = {
+  key: (process.env.TBANK_TERMINAL_KEY || '').trim(),
+  password: (process.env.TBANK_PASSWORD || '').trim(),
+  api: (process.env.TBANK_API || 'https://securepay.tinkoff.ru/v2').replace(/\/$/, ''),
+  taxation: (process.env.TBANK_TAXATION || '').trim(), // usn_income и т.п. — если подключена онлайн-касса Т-Банка, к платежу прикладывается чек
+};
+const PROMO_ON = !!(TBANK.key && TBANK.password);
+const PROMO_KINDS = {
+  up: { price: Number(process.env.PROMO_UP_PRICE) || 99, name: 'Поднять долг в ленте', short: 'Поднять' },
+  top: { price: Number(process.env.PROMO_TOP_PRICE) || 249, name: 'Долг в топе списка на 24 часа', short: 'В топ на сутки', hours: 24 },
+};
+const PROMO_TOP_SLOTS = Number(process.env.PROMO_TOP_SLOTS) || 3; // больше — и лента превращается в доску объявлений
+// Подпись запросов и уведомлений Т-Банка: значения полей верхнего уровня (кроме Token и вложенных объектов) + Password,
+// отсортированные по имени поля, склеиваются и хэшируются SHA-256
+function tbankToken(obj) {
+  const o = { ...obj, Password: TBANK.password };
+  delete o.Token;
+  return crypto.createHash('sha256').update(Object.keys(o).sort()
+    .filter((k) => o[k] !== null && o[k] !== undefined && typeof o[k] !== 'object')
+    .map((k) => String(o[k])).join('')).digest('hex');
+}
+const activeTops = () => db.prepare('SELECT COUNT(*) AS c FROM debts WHERE top_until > ?').get(Date.now()).c;
+const promoable = (d) => d && !d.hidden && d.card && d.paid < d.amount;
+// Платёж подтверждён — включаем продвижение
+function applyPromo(p) {
+  const now = Date.now();
+  if (p.kind === 'top') {
+    const d = db.prepare('SELECT top_until FROM debts WHERE id = ?').get(p.debt_id);
+    const until = Math.max(now, d?.top_until || 0) + PROMO_KINDS.top.hours * 36e5;
+    db.prepare('UPDATE debts SET top_until = ? WHERE id = ?').run(until, p.debt_id);
+    db.prepare('UPDATE promos SET until = ? WHERE id = ?').run(until, p.id);
+  } else db.prepare('UPDATE debts SET bumped_at = ? WHERE id = ?').run(now, p.debt_id);
+}
+
 // ---------- HTTP-хелперы ----------
 const SECURITY_HEADERS = {
   'Content-Security-Policy': [
@@ -499,7 +550,7 @@ const toInt = (v) => { const n = Number(v); return Number.isFinite(n) ? Math.flo
 
 const DEBT_SELECT = `
   SELECT d.id, d.title, d.story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.user_id, d.hidden, d.card,
-         u.name AS author,
+         u.name AS author, d.top_until,
          (SELECT group_concat(id) FROM (SELECT id FROM proofs WHERE debt_id = d.id ORDER BY id)) AS proofs,
          (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers
   FROM debts d JOIN users u ON u.id = d.user_id`;
@@ -607,6 +658,40 @@ async function api(req, res, url) {
     try { raw = await readRaw(req, /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/proofs$/.test(url.pathname) ? Math.ceil(MAX_PROOF * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
   }
 
+  // Уведомления Т-Банка о статусе платежа (HTTP-вебхук): проверяем подпись, отвечаем «OK»
+  if (route === 'POST /api/pay/tbank') {
+    let n; try { n = JSON.parse(raw.toString('utf8')); } catch { n = null; }
+    const ok = PROMO_ON && n && typeof n.Token === 'string' && n.TerminalKey === TBANK.key && n.Token.length === 64
+      && crypto.timingSafeEqual(Buffer.from(n.Token), Buffer.from(tbankToken(n)));
+    if (!ok) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('bad token'); }
+    const p = db.prepare('SELECT * FROM promos WHERE order_id = ?').get(String(n.OrderId));
+    if (p) {
+      const st = String(n.Status);
+      const done = tx(() => {
+        const cur = db.prepare('SELECT * FROM promos WHERE id = ?').get(p.id);
+        db.prepare('UPDATE promos SET bank_status = ?, payment_id = COALESCE(payment_id, ?) WHERE id = ?').run(st, String(n.PaymentId ?? ''), p.id);
+        const final = cur.status === 'confirmed' || cur.status === 'refunded';
+        if (st === 'CONFIRMED' && n.Success !== false && Number(n.Amount) === cur.amount && !final) {
+          db.prepare("UPDATE promos SET status = 'confirmed', paid_at = ? WHERE id = ?").run(Date.now(), p.id);
+          applyPromo(cur);
+          return 'paid';
+        }
+        if (st === 'AUTHORIZED' && cur.status === 'new') db.prepare("UPDATE promos SET status = 'authorized' WHERE id = ?").run(p.id);
+        if (['REFUNDED', 'PARTIAL_REFUNDED', 'REVERSED'].includes(st) && cur.status === 'confirmed') {
+          db.prepare("UPDATE promos SET status = 'refunded' WHERE id = ?").run(p.id);
+          if (cur.kind === 'top') db.prepare('UPDATE debts SET top_until = MAX(?, COALESCE(top_until, 0) - ?) WHERE id = ?').run(Date.now(), PROMO_KINDS.top.hours * 36e5, cur.debt_id);
+          return 'refund';
+        }
+        if (['CANCELED', 'REJECTED', 'DEADLINE_EXPIRED', 'AUTH_FAIL', 'REVERSED'].includes(st) && !final) db.prepare("UPDATE promos SET status = 'canceled' WHERE id = ?").run(p.id);
+        return null;
+      });
+      if (done === 'paid') notify(`💳 <b>Продвижение оплачено</b>: ${PROMO_KINDS[p.kind]?.short} · ${p.amount / 100} ₽ · долг №${p.debt_id} · ${uid(p.user_id)}\n${PUBLIC_URL}/d/${p.debt_id}`);
+      if (done === 'refund') notify(`↩️ <b>Возврат за продвижение</b>: ${p.amount / 100} ₽ · долг №${p.debt_id}`);
+    }
+    res.writeHead(200, { 'Content-Type': 'text/plain' });
+    return res.end('OK');
+  }
+
   if (req.method === 'POST') {
     if (!String(req.headers['content-type'] || '').startsWith('application/json')) return send(res, 415, { error: 'Нужен JSON' });
     if (!sameOrigin(req)) return send(res, 403, { error: 'Запрос с чужого сайта' });
@@ -669,7 +754,7 @@ async function api(req, res, url) {
   }
 
   if (route === 'GET /api/me') {
-    const cfg = { fee: POST_FEE, minPay: MIN_PAY };
+    const cfg = { fee: POST_FEE, minPay: MIN_PAY, promo: PROMO_ON ? Object.fromEntries(Object.entries(PROMO_KINDS).map(([k, v]) => [k, { price: v.price, name: v.short }])) : null };
     if (!user) {
       let gid = guestIdOf(req);
       if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); } // чтобы выбранный долг не менялся
@@ -863,14 +948,50 @@ async function api(req, res, url) {
     return send(res, 200, { ok: true });
   }
 
+  // Продвижение долга: создаём платёж в Т-Банке и отдаём ссылку на страницу оплаты
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/promo$/))) {
+    if (!PROMO_ON) return send(res, 503, { error: 'Продвижение пока недоступно' });
+    if (!user) return needAuth();
+    if (limited(`promo:${user.id}`, 10, 36e5)) return tooMany(res);
+    const kind = PROMO_KINDS[body.kind] ? body.kind : null;
+    if (!kind) return send(res, 400, { error: 'Выбери вариант продвижения' });
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!promoable(d)) return send(res, 400, { error: 'Продвигать можно только открытый долг с картой' });
+    if (kind === 'top' && !(d.top_until > Date.now()) && activeTops() >= PROMO_TOP_SLOTS) return send(res, 409, { error: 'Все места в топе заняты — попробуй через несколько часов или выбери «Поднять»' });
+    const email = db.prepare('SELECT email FROM users WHERE id = ?').get(user.id)?.email;
+    const k = PROMO_KINDS[kind], amount = k.price * 100;
+    const orderId = `p${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
+    const desc = `${k.name}, долг №${d.id}`;
+    const init = { TerminalKey: TBANK.key, Amount: amount, OrderId: orderId, Description: desc,
+      NotificationURL: `${PUBLIC_URL}/api/pay/tbank`, SuccessURL: `${PUBLIC_URL}/d/${d.id}?promo=ok`, FailURL: `${PUBLIC_URL}/d/${d.id}?promo=fail` };
+    init.Token = tbankToken(init);
+    if (TBANK.taxation && email) init.Receipt = { Email: email, Taxation: TBANK.taxation,
+      Items: [{ Name: desc.slice(0, 128), Price: amount, Quantity: 1, Amount: amount, Tax: 'none', PaymentMethod: 'full_payment', PaymentObject: 'service' }] };
+    db.prepare('INSERT INTO promos (order_id, debt_id, user_id, kind, amount, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(orderId, d.id, user.id, kind, amount, Date.now());
+    let r;
+    try {
+      const resp = await fetch(`${TBANK.api}/Init`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(init), signal: AbortSignal.timeout(15e3) });
+      r = await resp.json();
+    } catch (e) { console.error('tbank init', e.message); }
+    if (!r?.Success || !r.PaymentURL) {
+      db.prepare("UPDATE promos SET status = 'canceled', bank_status = ? WHERE order_id = ?").run(String(r?.ErrorCode || 'net'), orderId);
+      if (r) console.error('tbank init', r.ErrorCode, r.Message, r.Details);
+      return send(res, 502, { error: 'Банк не ответил — попробуй ещё раз чуть позже' });
+    }
+    db.prepare('UPDATE promos SET payment_id = ? WHERE order_id = ?').run(String(r.PaymentId), orderId);
+    return send(res, 200, { url: r.PaymentURL });
+  }
+
   // Все долги списком: сортировка по сумме, собранному, свежести; открытые или закрытые
   if (route === 'GET /api/debts') {
     const q = url.searchParams;
-    const order = { amount: 'd.amount DESC, d.id DESC', paid: 'MIN(d.paid, d.amount) DESC, d.id DESC', new: 'd.id DESC', left: '(d.amount - MIN(d.paid, d.amount)) ASC, d.id DESC' }[q.get('sort')] || 'd.id DESC';
+    const fresh = 'COALESCE(d.bumped_at, d.created_at) DESC, d.id DESC';
+    let order = { amount: 'd.amount DESC, d.id DESC', paid: 'MIN(d.paid, d.amount) DESC, d.id DESC', new: fresh, left: '(d.amount - MIN(d.paid, d.amount)) ASC, d.id DESC' }[q.get('sort')] || fresh;
     const closed = q.get('status') === 'closed';
+    if (!closed) order = `(COALESCE(d.top_until, 0) > ${Date.now()}) DESC, ` + order; // оплаченный топ — первым в любой сортировке открытых
     const where = closed ? 'd.paid >= d.amount AND d.hidden = 0' : OPEN;
     const limit = 20, offset = Math.max(0, Math.min(10_000, toInt(q.get('offset')) || 0));
-    const rows = db.prepare(`SELECT d.id, d.title, substr(d.story, 1, 160) AS story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, u.name AS author,
+    const rows = db.prepare(`SELECT d.id, d.title, substr(d.story, 1, 160) AS story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, u.name AS author, d.top_until,
         (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers,
         (SELECT COUNT(*) FROM proofs pr WHERE pr.debt_id = d.id) AS proofs
       FROM debts d JOIN users u ON u.id = d.user_id WHERE ${where} ORDER BY ${order} LIMIT ? OFFSET ?`).all(limit + 1, offset);

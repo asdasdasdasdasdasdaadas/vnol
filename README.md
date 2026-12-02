@@ -109,6 +109,10 @@ sudo -u vnol DB_FILE=/var/lib/vnol/data.db node /opt/vnol/deploy/backup.js   # �
 | `OPERATOR_NAME`, `OPERATOR_INN`, `OPERATOR_OGRN`, `OPERATOR_ADDRESS`, `OPERATOR_EMAIL`, `OPERATOR_PHONE`, `OPERATOR_TAX` | реквизиты для оферты и политики персональных данных |
 | `ADMIN_EMAILS` | почты модераторов через запятую: им на странице долга видна кнопка «Скрыть / Вернуть» |
 | `REPORTS_TO_HIDE` | сколько жалоб от разных людей скрывает долг до проверки (по умолчанию `5`) |
+| `TBANK_TERMINAL_KEY`, `TBANK_PASSWORD` | терминал интернет-эквайринга Т-Банка: включают платное продвижение. Без них блок продвижения скрыт |
+| `TBANK_TAXATION` | система налогообложения для чека 54-ФЗ (`usn_income`, `osn`…), если подключена онлайн-касса Т-Банка; пусто — чек не передаётся |
+| `TBANK_API` | адрес API (по умолчанию `https://securepay.tinkoff.ru/v2`) |
+| `PROMO_UP_PRICE`, `PROMO_TOP_PRICE`, `PROMO_TOP_SLOTS` | цены «Поднять» и «В топ на сутки» в рублях (99 и 249) и сколько долгов одновременно в топе (3) |
 | `TG_BOT_TOKEN` | токен Telegram-бота для уведомлений в канал |
 | `TG_CHAT_ID` | канал для уведомлений: `@username` или `-100…` (только канал) |
 
@@ -241,6 +245,8 @@ data.db            база (создаётся сама, в git не попад
 | POST | `/api/debts/:id/proofs` | автор: добавить подтверждение `{image: base64}` |
 | GET | `/api/proofs/:id` | картинка подтверждения |
 | POST | `/api/proofs/:id/delete` | удалить подтверждение (автор или админ) |
+| POST | `/api/debts/:id/promo` | купить продвижение `{kind: up\|top}` → `{url}` страницы оплаты Т-Банка |
+| POST | `/api/pay/tbank` | HTTP-вебхук Т-Банка со статусами платежа (проверяется подпись Token) |
 | GET | `/api/debts/:id/history` | автор: история помощи со статусами чеков |
 | GET | `/api/debts/:id/receipts/:rid` | автор: файл чека |
 | POST | `/api/debts/:id/card` | указать / сменить карту для переводов `{card, password, cardPublic}` |
