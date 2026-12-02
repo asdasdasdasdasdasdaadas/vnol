@@ -716,26 +716,31 @@ async function api(req, res, url) {
     if (pdf.length > MAX_RECEIPT) return send(res, 400, { error: 'Файл больше 3 МБ — это точно чек?' });
     const sha = crypto.createHash('sha256').update(pdf).digest('hex');
     if (db.prepare('SELECT 1 FROM receipts WHERE sha = ?').get(sha)) return send(res, 409, { error: 'Этот чек уже засчитан' });
+    if (!pdf.subarray(0, 1024).includes("%PDF")) return send(res, 400, { error: "Это не PDF — прикрепи чек перевода в формате PDF" });
+    // Упрощённый приём: любой PDF-чек засчитывается. Сумму берём ту, что указал помощник, а если не указал — из чека.
+    // Чек всё равно читаем (без отказов), чтобы поймать повторную отправку одного и того же перевода.
     const last4 = d.card.slice(-4);
-    const r = checkReceipt(pdf, { last4, notBefore: d.created_at, maxDays: RECEIPT_MAX_DAYS });
-    if (r.error) {
-      notify(`🧾 <b>Чек не принят</b> · долг №${d.id}\n${tgEsc(r.error)}`);
-      return send(res, 400, { error: r.error });
-    }
-    if (r.amount < MIN_PAY) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
-    const opKey = r.opId ? `${last4}|${r.opId}` : null;
-    const amount = Math.min(r.amount, left);
+    let r = {}; try { r = checkReceipt(pdf, { last4, notBefore: 0, maxDays: 36500 }); } catch {}
+    const parsed = !r.error && r.fingerprint ? r : null;
+    const asked = toInt(body.amount);
+    const sum = asked > 0 ? asked : parsed ? parsed.amount : 0;
+    if (!sum) return send(res, 400, { error: "Укажи, сколько ты перевёл" });
+    if (sum < MIN_PAY) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
+    if (sum > 10_000_000) return send(res, 400, { error: "Проверь сумму" });
+    const opKey = parsed && parsed.opId ? `${last4}|${parsed.opId}` : null;
+    const fingerprint = parsed ? parsed.fingerprint : `sha:${sha}`;
+    const amount = Math.min(sum, left);
     const invId = tx(() => {
-      if (db.prepare('SELECT 1 FROM receipts WHERE sha = ? OR fingerprint = ? OR (op_key IS NOT NULL AND op_key = ?)').get(sha, r.fingerprint, opKey)) return null;
+      if (db.prepare('SELECT 1 FROM receipts WHERE sha = ? OR fingerprint = ? OR (op_key IS NOT NULL AND op_key = ?)').get(sha, fingerprint, opKey)) return null;
       const id = newInvoice(user, guestId, d, amount, w.wish);
       db.prepare('INSERT INTO receipts (debt_id, invoice_id, sha, op_key, fingerprint, amount, paid_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(d.id, id, sha, opKey, r.fingerprint, r.amount, r.at, Date.now());
+        .run(d.id, id, sha, opKey, fingerprint, sum, parsed ? parsed.at : null, Date.now());
       return id;
     });
     if (!invId) return send(res, 409, { error: 'Этот перевод уже засчитан' });
     settleInvoice(invId);
     const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
-    return send(res, 200, { debt: publicDebt(d.id), paid: amount, receiptAmount: r.amount, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
+    return send(res, 200, { debt: publicDebt(d.id), paid: amount, receiptAmount: parsed ? parsed.amount : null, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
   }
 
   // Карта для переводов: указать / сменить (только автор, с паролем)

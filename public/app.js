@@ -364,7 +364,8 @@ function openXfer(d, amount) {
   $('#xferFile').value = '';
   $('#xferErr').textContent = '';
   $('#xferSubmit').disabled = true;
-  $('#xferSubmit').textContent = 'Проверить чек';
+  $('#xferSubmit').textContent = 'Отправить чек';
+  $('#xferSum').value = amount ? String(amount) : '';
   xferDlg.showModal();
 }
 const closeXfer = () => { if (xferDlg.open) xferDlg.close(); xferPdf = null; };
@@ -391,6 +392,7 @@ function takeXferFile(file) {
   rd.onerror = () => { $('#xferErr').textContent = 'Не получилось открыть файл'; };
   rd.readAsDataURL(file);
 }
+$('#xferSum').oninput = (e) => { e.target.value = e.target.value.replace(/\D/g, '').slice(0, 9); };
 $('#xferFile').onchange = (e) => takeXferFile(e.target.files[0]);
 const drop = $('#xferDrop');
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('drag'); });
@@ -399,15 +401,18 @@ drop.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove
 $('#xferSubmit').onclick = async () => {
   if (!xferPdf || !xferDebt) return;
   const btn = $('#xferSubmit');
-  btn.disabled = true; btn.textContent = 'Проверяем чек…'; $('#xferErr').textContent = '';
+  const sum = Number($('#xferSum').value);
+  if (!sum) { $('#xferErr').textContent = 'Укажи, сколько ты перевёл'; return $('#xferSum').focus(); }
+  if (sum < minPay) { $('#xferErr').textContent = `Минимум ${minPay} ₽`; return; }
+  btn.disabled = true; btn.textContent = 'Отправляем…'; $('#xferErr').textContent = '';
   try {
     const wish = ($('#wish')?.value || '').trim();
-    const r = await api(`/debts/${xferDebt.id}/receipt`, wish ? { pdf: xferPdf, wish } : { pdf: xferPdf });
+    const r = await api(`/debts/${xferDebt.id}/receipt`, wish ? { pdf: xferPdf, amount: sum, wish } : { pdf: xferPdf, amount: sum });
     closeXfer();
     afterPaid({ debt: r.debt, amount: r.paid, earnedPost: r.earnedPost, guest: r.guest });
   } catch (err) {
     $('#xferErr').textContent = err.message;
-    btn.disabled = false; btn.textContent = 'Проверить чек';
+    btn.disabled = false; btn.textContent = 'Отправить чек';
   }
 };
 
