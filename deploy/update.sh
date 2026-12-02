@@ -32,6 +32,27 @@ if [[ -f $CADDYFILE ]] && grep -q "# managed-by-vnol" $CADDYFILE && grep -qE "ma
   else echo "Caddyfile не прошёл проверку — смотри $CADDYFILE" >&2; fi
 fi
 
+# Т-Банк (эквайринг) работает на сертификате Минцифры — без него сайт не достучится до securepay.tinkoff.ru
+RU_CA=/etc/vnol/ru-ca.pem
+if [[ ! -s $RU_CA ]]; then
+  echo "▸ Ставлю корневой сертификат Минцифры (для эквайринга Т-Банка)…"
+  CA_TMP=$(mktemp -d); ok=1
+  for c in russian_trusted_root_ca russian_trusted_sub_ca; do
+    if curl -fsSL -m 30 -o "$CA_TMP/$c.cer" "https://gu-st.ru/content/Other/doc/$c.cer" \
+      && { openssl x509 -in "$CA_TMP/$c.cer" -out "$CA_TMP/$c.pem" 2>/dev/null || openssl x509 -inform DER -in "$CA_TMP/$c.cer" -out "$CA_TMP/$c.pem"; }; then
+      cp "$CA_TMP/$c.pem" "/usr/local/share/ca-certificates/$c.crt"
+    else ok=0; fi
+  done
+  if [[ $ok == 1 ]]; then
+    cat "$CA_TMP/russian_trusted_root_ca.pem" "$CA_TMP/russian_trusted_sub_ca.pem" > $RU_CA
+    update-ca-certificates >/dev/null || true
+  else echo "Не скачался сертификат Минцифры — оплата через Т-Банк работать не будет" >&2; fi
+  rm -rf "$CA_TMP"
+fi
+if [[ -s $RU_CA ]] && ! grep -q '^NODE_EXTRA_CA_CERTS=' /etc/vnol/vnol.env; then
+  echo "NODE_EXTRA_CA_CERTS=$RU_CA" >> /etc/vnol/vnol.env
+fi
+
 echo "▸ Перезапускаю…"
 systemctl restart $APP
 sleep 2
