@@ -215,6 +215,14 @@ function moderateReceipt(file, { last4, notBefore = 0, now = Date.now(), maxDays
   if (fee > 0) {
     const total = amounts.find((t) => amounts.includes(t - fee) && t - fee > 0);
     if (total) { withFee = total; amounts = amounts.filter((x) => x !== total); if (Math.floor(amount) === total) amount = total - fee; }
+    else {
+      // Пары нет. Если сумма подписана как сумма перевода («Сумма», «Сумма перевода») — комиссия сверху, сумму не трогаем.
+      // Если сумма без подписи (ЮMoney: «148 ₽» и ниже «Комиссия: 48 ₽») или это «Итого/Списано» — в ней уже комиссия: засчитываем без неё.
+      const isTransfer = /сумма(?:перевода|операции|платежа)?[:\n]*\d/.test(c) && !/(итого|списано|всего|кспис)[:\n]*\d/.test(c);
+      const rest = amounts.filter((x) => x !== fee);
+      const t = rest.length ? Math.max(...rest) : 0;
+      if (!isTransfer && t > fee) { withFee = t; amount = t - fee; amounts = [...rest.filter((x) => x !== t), t - fee, fee]; }
+    }
   }
   if (!amounts.length) flags.push("не нашли сумму");
 
