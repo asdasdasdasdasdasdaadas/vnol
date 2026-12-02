@@ -152,7 +152,7 @@ function renderDebt(d, path) {
   history.replaceState(null, '', path ?? '/d/' + d.id);
   document.title = `${d.title} — ${left ? `осталось ${rub(left)} ₽` : 'закрыт'} · в ноль.`;
   view.innerHTML = `<div class="debt">
-    ${helpMode && !own && (!entryId || d.id === entryId) ? `<div class="meta helpnote"><span class="ava">1</span><b>${credit > 0 ? `Ты уже помог на ${rub(credit)} ₽ — докинь ещё ${rub(Math.max(minPay, fee - credit))} ₽` : `Помоги ${entryId ? 'этому долгу' : 'любому долгу'} от ${fee} ₽`}</b><span>— и выложишь свой</span></div>`
+    ${helpMode && !own ? `<div class="meta helpnote"><span class="ava">1</span><b>${credit > 0 ? `Ты уже помог на ${rub(credit)} ₽ — докинь ещё ${rub(Math.max(minPay, fee - credit))} ₽` : `Помоги этому или любому другому долгу от ${fee} ₽`}</b><span>— и выложишь свой</span></div>`
       : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><b>${esc(d.author)}</b><span>долг №${d.id}</span>${own ? '' : `<button class="linkbtn report share-other" id="shareOther" title="Поделиться в Threads / Instagram" aria-label="Поделиться в Threads / Instagram"><svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Поделиться</span></button>`}${me?.admin ? `<button class="linkbtn report" id="modBtn">${d.hidden ? 'Вернуть' : 'Скрыть'}</button>` : own ? '' : '<button class="linkbtn report" id="repBtn" title="Пожаловаться на долг">Пожаловаться</button>'}</div>`}
     ${d.hidden ? `<p class="hidden-note">${d.hidden === 2 ? 'Долг скрыт по жалобам до проверки модератором.' : d.hidden === 3 ? 'Автор удалил аккаунт.' : 'Долг скрыт модератором.'} Другие его не видят${own ? ', вывод пока недоступен. Вопросы — в поддержку' : ''}.</p>` : ''}
     <div class="amount display">${closed ? '<span class="zero">0</span>' : rub(left)}<span class="cur"> ₽</span></div>
@@ -234,7 +234,7 @@ async function afterPaid({ debt, amount, earnedPost, guest, help = helpMode }) {
   renderDebt(debt);
   const note = guest && earnedPost ? 'Хочешь выложить свой долг — зарегистрируйся, помощь засчитается'
     : earnedPost && !hadRight ? 'Теперь можешь выложить свой долг'
-    : credit > 0 && credit < fee && (!me || !me.canPost) ? `Ещё ${rub(fee - credit)} ₽ этому долгу — и сможешь выложить свой` : '';
+    : credit > 0 && credit < fee && (!me || !me.canPost) ? `Ещё ${rub(fee - credit)} ₽ любому долгу — и сможешь выложить свой` : '';
   await showThanks({ amount, closed: debt.paid >= debt.amount, note });
   openShare({ kind: 'paid', amount, debt });
 }

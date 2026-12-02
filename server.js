@@ -508,8 +508,8 @@ const openDebtOf = (userId) => db.prepare('SELECT id FROM debts WHERE user_id = 
 // но только если это долг, который сайт предложил для первой помощи (пока он открыт)
 function newInvoice(user, guestId, d, amount, wish) {
   const left = d.amount - d.paid;
-  const entry = entryDebt(user ? user.id : 0, user ? null : guestId);
-  const earnPost = !entry || entry.id === d.id ? (amount >= left ? 2 : 1) : 0; // любая сумма копится
+  // К праву выложить свой долг копится помощь любому чужому долгу (раньше — только «назначенному», и люди теряли право)
+  const earnPost = amount >= left ? 2 : 1;
   return Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, wish, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(user ? user.id : null, guestId, d.id, amount, earnPost, wish || null, Date.now()).lastInsertRowid);
 }
@@ -651,7 +651,7 @@ async function api(req, res, url) {
       return Number(r.lastInsertRowid);
     });
     if (id === -1) return send(res, 400, { error: 'У тебя уже есть открытый долг. Новый можно выложить, когда этот закроется (или удали его, пока нет пополнений)' });
-    if (!id) return send(res, 402, { error: `Сначала помоги долгу №${entryDebt(user.id)?.id || ''} от ${POST_FEE} ₽`.replace('№ ', '') });
+    if (!id) return send(res, 402, { error: `Сначала помоги любому чужому долгу от ${POST_FEE} ₽ — и сможешь выложить свой` });
     logConsent(req, user.id, ['public', 'truth', 'card_public'], id);
     notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${uid(user.id)}\n${PUBLIC_URL}/d/${id}`);
     return send(res, 200, { id });
@@ -1063,6 +1063,19 @@ if (db.prepare('SELECT COUNT(*) AS c FROM debts').get().c === 0 && process.env.N
   demo.forEach(([name, title, story, amount, paid], i) => {
     const u = db.prepare('INSERT INTO users (name, email, pass, created_at) VALUES (?, ?, ?, ?)').run(name, `demo${i}@vnol.local`, hashPassword(crypto.randomUUID()), Date.now());
     db.prepare('INSERT INTO debts (user_id, title, story, amount, paid, card, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(u.lastInsertRowid, title, story, amount, paid, '4111111111111111', Date.now() - (demo.length - i) * 864e5); // тестовая карта
+  });
+}
+
+// Разовая починка: помощь по чекам не «назначенному» долгу не копилась к праву — засчитываем её задним числом
+if (!kvGet('mig_anydebt')) {
+  tx(() => {
+    const users = db.prepare(`SELECT DISTINCT i.user_id FROM invoices i JOIN receipts r ON r.invoice_id = i.id JOIN debts d ON d.id = i.debt_id
+      WHERE i.status = 'paid' AND i.earn_post = 0 AND i.credit_used = 0 AND i.user_id IS NOT NULL AND d.user_id != i.user_id`).all();
+    db.exec(`UPDATE invoices SET earn_post = 1 WHERE status = 'paid' AND earn_post = 0 AND credit_used = 0
+      AND id IN (SELECT invoice_id FROM receipts WHERE invoice_id IS NOT NULL)
+      AND (user_id IS NULL OR user_id != (SELECT user_id FROM debts WHERE debts.id = invoices.debt_id))`);
+    for (const u of users) grantFees(u.user_id);
+    kvSet('mig_anydebt', String(users.length));
   });
 }
 
