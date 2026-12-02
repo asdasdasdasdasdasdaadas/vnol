@@ -31,6 +31,16 @@ function findAmount(c) {
   return all.size === 1 ? [...all][0] : null;
 }
 
+// Все суммы с ₽/руб в чеке (у разных банков подписи стоят то до, то после значения)
+function allAmounts(c) {
+  const out = new Set();
+  for (const a of c.matchAll(/(\d+)(?:[.,](\d{1,2}))?(?:₽|руб|rub)/g)) {
+    const v = Number(a[1]) + (a[2] ? Number(a[2].padEnd(2, '0')) / 100 : 0);
+    if (v > 0) out.add(Math.floor(v));
+  }
+  return [...out];
+}
+
 function findWhen(c) {
   let y, mo, d, rest;
   let m = c.match(/(\d{2})\.(\d{2})\.(\d{4})/);
@@ -47,7 +57,7 @@ function findWhen(c) {
 
 function findOpId(text) {
   const c = text.replace(/[ \t   ]+/g, '');
-  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода)|идентификатор(?:операции|платежа|перевода)?|квитанция|№операции|№документа|№квитанции|кодоперации|idоперации|идентификаторсбп)[:№#n]*([a-z0-9][a-z0-9\-]{5,40})/i);
+  const m = c.match(/(?:номер(?:документа|операции|квитанции|транзакции|платежа|перевода)|идентификатор(?:операции|платежа|перевода)?|квитанция|№операции|№документа|№квитанции|кодоперации|idоперации|идентификаторсбп)[:№#n\n]*([a-z0-9][a-z0-9\-]{5,40})/i);
   return m ? m[1].toUpperCase() : null;
 }
 
@@ -100,7 +110,8 @@ function moderateReceipt(pdf, { last4, notBefore = 0, now = Date.now(), maxDays 
   if (cards.size && !cards.has(String(last4))) return { verdict: 'reject', reason: `В чеке другая карта получателя — нужен перевод на карту •••• ${last4}` };
   if (!cards.size) flags.push('не видно карту получателя');
   const amount = findAmount(c);
-  if (!amount) flags.push('не нашли сумму');
+  const amounts = allAmounts(c);
+  if (!amount && !amounts.length) flags.push('не нашли сумму');
   const when = findWhen(c);
   if (when) {
     const day = 864e5;
@@ -109,9 +120,10 @@ function moderateReceipt(pdf, { last4, notBefore = 0, now = Date.now(), maxDays 
     if (when.at < notBefore - (when.hasTime ? 10 * 60e3 : day)) return { verdict: 'reject', reason: 'Перевод сделан раньше, чем опубликован долг' };
   } else flags.push('не нашли дату');
   const opId = findOpId(text);
-  const out = { amount: amount ? Math.floor(amount) : null, opId, at: when ? when.at : null,
-    fingerprint: amount && when ? `${last4}|${Math.round(amount * 100)}|${when.stamp}` : null };
+  // отпечаток перевода: карта + точное время (с секундами), а без времени — ещё и сумма
+  const fp = when && (when.hasTime ? `${last4}|${when.stamp}` : amount ? `${last4}|${Math.round(amount * 100)}|${when.stamp}` : null);
+  const out = { amount: amount ? Math.floor(amount) : null, amounts, opId, at: when ? when.at : null, fingerprint: fp };
   return flags.length ? { verdict: 'flag', reason: 'Чек разобран не полностью: ' + flags.join(', '), ...out } : { verdict: 'ok', ...out };
 }
 
-module.exports = { checkReceipt, moderateReceipt, pdfText };
+module.exports = { checkReceipt, moderateReceipt, pdfText, allAmounts };

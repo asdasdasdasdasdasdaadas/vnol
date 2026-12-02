@@ -767,8 +767,10 @@ async function api(req, res, url) {
       return send(res, 400, { error: r.reason });
     }
     const asked = toInt(body.amount);
-    // сумма из чека главнее: указал больше, чем в чеке, — засчитываем по чеку
-    let sum = r.amount ? (asked > 0 ? Math.min(asked, r.amount) : r.amount) : asked > 0 ? asked : 0;
+    // Сумма: если указанная есть среди сумм в чеке — берём её; иначе сумма из чека главнее (указал больше — засчитываем по чеку)
+    const inReceipt = (r.amounts || []).includes(asked);
+    let sum = asked > 0 && inReceipt ? asked : r.amount ? (asked > 0 ? Math.min(asked, r.amount) : r.amount) : asked > 0 ? asked : 0;
+    if (asked > 0 && r.verdict === 'ok' && !inReceipt && r.amount !== asked) { r.verdict = 'flag'; r.reason = `Указано ${asked} ₽, а в чеке такой суммы нет — засчитано ${sum} ₽`; }
     if (!sum) return send(res, 400, { error: 'Укажи, сколько ты перевёл' });
     if (sum < MIN_PAY) return send(res, 400, { error: `Минимум ${MIN_PAY} ₽` });
     if (sum > 10_000_000) return send(res, 400, { error: 'Проверь сумму' });
