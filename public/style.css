@@ -258,3 +258,21 @@ body.on-debt footer .wrap { justify-content: center; }
 .form-note a { color: inherit; }
 .btn.share-own { display: flex; gap: 9px; margin: 10px auto 0; height: 40px; padding: 0 22px; font-size: 15px; background: var(--green-soft); color: var(--green-deep); }
 .btn.share-own:hover { background: var(--green); color: var(--on-green); filter: none; }
+/* ---------- Уведомления ---------- */
+.own-actions { display: flex; justify-content: center; gap: 8px; margin-top: 10px; }
+.own-actions .btn.share-own { margin: 0; }
+.btn.bell { width: 40px; height: 40px; padding: 0; border-radius: 999px; background: var(--card); color: var(--soft); box-shadow: var(--shadow); }
+.btn.bell span { display: none; }
+.btn.bell.on { background: var(--green-soft); color: var(--green-deep); box-shadow: none; }
+.btn.bell:hover { color: var(--green-deep); filter: none; }
+.btn.bell.wide { width: auto; padding: 0 18px; gap: 8px; height: 44px; }
+.btn.bell.wide span { display: inline; font-size: 14px; }
+.notif-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 18px 24px; margin: 0 0 40px; background: var(--card); border-radius: 24px; box-shadow: var(--shadow); }
+.notif-card b { display: block; font-weight: 600; margin-bottom: 2px; }
+.notif-card span { color: var(--muted); font-size: 14px; }
+@media (max-width: 600px) { .notif-card { flex-direction: column; align-items: flex-start; } }
+.stats.with-notif { margin-bottom: 16px; }
+.btn.bell.del:hover { color: #c2412d; }
+.payout-note:empty { display: none; }
+body.on-debt main { padding-bottom: 34px; }
+@media (max-height: 700px) { body.on-debt main { padding-bottom: 6px; } }

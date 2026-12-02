@@ -43,7 +43,7 @@ async function loadMe() {
   nav.innerHTML = me
     ? `${statsLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить долг</a>`
     : `${statsLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить долг</a>`;
-  if (me) $('#out').onclick = async () => { await api('/logout', {}); await loadMe(); history.replaceState(null, '', '/'); current = null; route(); };
+  if (me) $('#out').onclick = async () => { await disablePush(); await api('/logout', {}); await loadMe(); history.replaceState(null, '', '/'); current = null; route(); };
   else $('#loginBtn').onclick = () => openAuth({ mode: 'login' });
 }
 async function loadStats() {
@@ -146,7 +146,7 @@ function renderDebt(d, path) {
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
-    ${ownGuest ? '<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы вывести собранное.</p>' : own ? `<div id="payoutBox"></div>${d.paid === 0 ? '<button class="linkbtn" id="delBtn">Удалить долг</button>' : ''}` : closed ? '' : `
+    ${ownGuest ? '<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы вывести собранное.</p>' : own ? '<div id="payoutBox"></div>' : closed ? '' : `
     <div class="pay">
       ${[...new Set([...(helpMode && credit > 0 && credit < fee ? [Math.max(minPay, fee - credit)] : []), 100, 500, 1000])].filter((v) => v <= left).slice(0, 3).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
       <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
@@ -156,7 +156,7 @@ function renderDebt(d, path) {
       <button id="rndBtn">Случайный ↻</button>
       <button id="nextBtn" class="primary">Следующий долг →</button>
     </div>
-    <span class="hint"><kbd>→</kbd> следующий &nbsp; <kbd>R</kbd> случайный</span>
+    ${own ? '' : '<span class="hint"><kbd>→</kbd> следующий &nbsp; <kbd>R</kbd> случайный</span>'}
   </div>`;
   const bar = view.querySelector('.bar i');
   bar.style.width = '0';
@@ -164,7 +164,6 @@ function renderDebt(d, path) {
 
   if (own) loadPayout(d);
   if ($('#ownLogin')) $('#ownLogin').onclick = () => openAuth({ mode: 'login', then: () => renderDebt(d) });
-  if ($('#delBtn')) $('#delBtn').onclick = () => deleteDebt(d);
   view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
   $('#nextBtn').onclick = nextDebt;
   $('#rndBtn').onclick = randomDebt;
@@ -253,9 +252,11 @@ async function loadPayout(d) {
     </div>
     <p class="payout-note">${last ? `Последний вывод: ${rub(last.amount)} ₽ на ${esc(last.card_mask)} — ${WD_STATUS[last.status] || esc(last.status)}`
       : !p.enabled ? 'Собранное закреплено за твоим долгом. Вывод на карту скоро заработает — кнопка станет активной сама.'
-      : 'Вывод открывается через 7 дней после публикации.'}</p>
-    <button class="btn ghost share-own" id="shareOwn"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>${d.paid > 0 ? 'Поделиться успехом' : 'Поделиться долгом'} в Threads / Instagram</button>`;
+      : ''}</p>
+    <div class="own-actions"><button class="btn ghost share-own" id="shareOwn"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>${d.paid > 0 ? 'Поделиться успехом' : 'Поделиться долгом'} в Threads / Instagram</button>${BELL_HTML}${d.paid === 0 ? '<button class="btn ghost bell del" type="button" id="delBtn" title="Удалить долг (пока нет пополнений)" aria-label="Удалить долг"><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6M6 6l.7 10h6.6L14 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>' : ''}</div>`;
   $('#shareOwn').onclick = () => openShare({ kind: d.paid > 0 ? 'own' : 'new', debt: d });
+  wireBell(box.querySelector('.bell:not(.del)'));
+  if ($('#delBtn')) $('#delBtn').onclick = () => deleteDebt(d);
   const btn = $('#wdBtn');
   clearInterval(cdTimer);
   const tick = () => {
@@ -357,10 +358,11 @@ async function meView() {
   const total = r.debts.reduce((s, d) => s + Math.max(0, d.amount - d.paid), 0);
   view.innerHTML = `
     <h1 class="page-h display">${esc(me.name)}<em>.</em></h1>
-    <div class="stats">
+    <div class="stats with-notif">
       <div class="stat"><b>${rub(r.given)} ₽</b><span>ты погасил другим</span></div>
       <div class="stat"><b>${rub(total)} ₽</b><span>осталось по твоим долгам</span></div>
     </div>
+    <div class="notif-card"><div><b>Уведомления</b><span id="notifState">…</span></div>${BELL_HTML.replace('bell"', 'bell wide"')}</div>
     <div class="section-h">Мои долги</div>
     <div class="list">${r.debts.length ? r.debts.map((d) => `
       <a class="row" href="#/d/${d.id}">
@@ -370,6 +372,7 @@ async function meView() {
         ${d.unlockAt > r.now ? `<div class="wd">вывод собранного — через ${daysLeft(d.unlockAt - r.now)}</div>` : d.available > 0 && !d.payoutsOn ? `<div class="wd">${rub(d.available)} ₽ — вывод на карту скоро</div>` : d.available > 0 ? `<div class="wd ready">можно вывести ${rub(d.available)} ₽ →</div>` : ''}
       </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>`;
   view.querySelectorAll('.bar i[data-w]').forEach((i) => { i.style.width = Number(i.dataset.w) + '%'; });
+  wireBell(view.querySelector('.bell'));
 }
 
 /* ---------- Возврат с оплаты ---------- */
@@ -576,6 +579,68 @@ async function statsView() {
   countUp($('#raisedNum'), s.raised);
   countUp($('#donNum'), s.donations);
   requestAnimationFrame(() => requestAnimationFrame(() => view.querySelectorAll('.bars i').forEach((i) => { i.style.height = i.dataset.h + '%'; })));
+}
+
+/* ---------- Уведомления в браузере ---------- */
+const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const standalone = matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const BELL_HTML = `<button class="btn ghost bell" type="button" aria-label="Уведомления" title="Уведомления"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.8a4.7 4.7 0 0 0-4.7 4.7v2.9L3.8 13.2h12.4l-1.5-2.8V7.5A4.7 4.7 0 0 0 10 2.8ZM8.2 15.6a1.9 1.9 0 0 0 3.6 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/></svg><span></span></button>`;
+let swReg = null;
+async function getReg() {
+  if (!swReg) swReg = await navigator.serviceWorker.register('/sw.js');
+  return swReg;
+}
+// 'on' | 'off' | 'denied' | 'unsupported' | 'ios-install'
+async function pushState() {
+  if (!pushSupported) return isIOS && !standalone ? 'ios-install' : 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  try { return (await (await getReg()).pushManager.getSubscription()) ? 'on' : 'off'; } catch { return 'unsupported'; }
+}
+const b64uToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+async function enablePush() {
+  const st = await pushState();
+  if (st === 'ios-install') return toast('На iPhone: «Поделиться» → «На экран „Домой“», открой сайт с иконки и включи уведомления там');
+  if (st === 'unsupported') return toast('Этот браузер не умеет показывать уведомления');
+  if (st === 'denied') return toast('Уведомления запрещены в настройках браузера — разреши их для этого сайта');
+  if (await Notification.requestPermission() !== 'granted') return toast('Без разрешения браузера уведомления не придут');
+  const reg = await getReg();
+  await navigator.serviceWorker.ready;
+  const { key } = await api('/push/key');
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uToBytes(key) });
+  await api('/push/subscribe', { subscription: sub.toJSON() });
+  toast('Уведомления включены');
+}
+async function disablePush() {
+  if (!pushSupported) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration('/');
+    const sub = reg && await reg.pushManager.getSubscription();
+    if (sub) { try { await api('/push/unsubscribe', { endpoint: sub.endpoint }); } catch {} await sub.unsubscribe(); }
+  } catch {}
+}
+async function wireBell(btn) {
+  if (!btn) return;
+  const paint = async () => {
+    const st = await pushState();
+    btn.classList.toggle('on', st === 'on');
+    const label = st === 'on' ? 'Уведомления включены' : st === 'denied' ? 'Уведомления запрещены' : 'Включить уведомления';
+    btn.title = label; btn.setAttribute('aria-label', label);
+    btn.querySelector('span').textContent = st === 'on' ? 'Выключить' : 'Включить';
+    const note = $('#notifState');
+    if (note) note.textContent = st === 'on' ? 'включены в этом браузере — напишем о пополнениях, закрытии долга и выплатах'
+      : st === 'ios-install' ? 'на iPhone сначала добавь сайт на экран «Домой»'
+      : st === 'denied' ? 'запрещены в настройках браузера' : st === 'unsupported' ? 'этот браузер их не поддерживает'
+      : 'узнавай сразу, когда тебе помогли или пришла выплата';
+  };
+  btn.onclick = async () => {
+    btn.disabled = true;
+    try { (await pushState()) === 'on' ? (await disablePush(), toast('Уведомления выключены')) : await enablePush(); }
+    catch (e) { toast(e.message || 'Не получилось включить уведомления'); }
+    btn.disabled = false; paint();
+  };
+  paint();
 }
 
 /* ---------- Роутер ---------- */

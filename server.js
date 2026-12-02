@@ -13,6 +13,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 const { legalPage, operator } = require('./legal');
+const { createPush } = require('./push');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
@@ -198,6 +199,12 @@ if (TG.token && tgChat) {
 }
 if (TG.token && !tgChat) { setInterval(tgHint, 30e3).unref(); setTimeout(tgHint, 2000).unref(); }
 const SITE_TITLE = 'в ноль.';
+
+// ---------- Уведомления в браузере (Web Push) ----------
+const push = createPush({ db, kvGet, kvSet,
+  subject: process.env.OPERATOR_EMAIL ? `mailto:${process.env.OPERATOR_EMAIL.trim()}` : (IS_HTTPS ? PUBLIC_URL : 'mailto:admin@vnol.org') });
+try { db.exec('ALTER TABLE debts ADD COLUMN unlock_notified INTEGER NOT NULL DEFAULT 0'); } catch {}
+const rubPush = (n) => Math.round(n).toLocaleString('ru-RU').replace(/[\s,]/g, ' ');
 function statsText() {
   const day = Date.now() - 864e5;
   const one = (sql, ...a) => db.prepare(sql).get(...a).v;
@@ -307,6 +314,14 @@ function settleInvoice(invId) {
   const left = Math.max(0, d.amount - d.paid);
   notify(`💸 <b>Пополнение +${rubTg(done.amount)} ₽</b>\nДолг №${d.id} «${tgEsc(d.title)}» (${tgEsc(d.author)})\nОт: ${who}\n` +
     (left ? `Осталось: ${rubTg(left)} ₽ из ${rubTg(d.amount)} ₽` : '🎉 Долг закрыт в ноль!') + `\n${PUBLIC_URL}/d/${d.id}`);
+  // автору — каждое пополнение; помогавшим — когда долг закрыт
+  push.notifyUser(d.user_id, left
+    ? { title: `+${rubPush(done.amount)} ₽ на твой долг`, body: `«${d.title}» — осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
+    : { title: 'Твой долг в ноль! 🎉', body: `«${d.title}» закрыт полностью. Спасибо всем, кто помог`, url: `/d/${d.id}`, tag: `debt-${d.id}` });
+  if (!left) {
+    const helpers = db.prepare('SELECT DISTINCT user_id FROM payments WHERE debt_id = ? AND user_id IS NOT NULL AND user_id != ?').all(d.id, d.user_id);
+    for (const h of helpers) push.notifyUser(h.user_id, { title: 'Долг закрыт в ноль 🎉', body: `«${d.title}» — ты помог его закрыть`, url: `/d/${d.id}`, tag: `closed-${d.id}` });
+  }
 }
 
 // Спрашиваем у Anore статус счёта (не чаще раза в 3 секунды на счёт — так требует Anore)
@@ -502,7 +517,21 @@ function notifyPayout(id) {
   const head = { pending: '🏦 Заявка на вывод', approved: '🏦 Вывод принят', paid: '✅ Вывод выплачен', rejected: '❌ Вывод отклонён', failed: '⚠️ Вывод не создан' }[w.status] || 'Вывод';
   notify(`<b>${head}: ${rubTg(w.amount)} ₽</b>\n${tgEsc(w.name)} · долг №${w.debt_id} · карта ${tgEsc(w.card_mask)}` +
     (w.fee ? `\nКомиссия ${rubTg(w.fee)} ₽` : '') + (w.status === 'failed' && w.error ? `\n${tgEsc(w.error.slice(0, 200))}` : ''));
+  if (w.status === 'paid') push.notifyUser(w.user_id, { title: `Выплата пришла: ${rubPush(w.net || w.amount)} ₽`, body: `Деньги отправлены на карту ${w.card_mask}`, url: `/d/${w.debt_id}`, tag: `wd-${w.id}` });
+  if (w.status === 'rejected') push.notifyUser(w.user_id, { title: 'Выплата отклонена', body: 'Деньги снова доступны к выводу — проверь номер карты и попробуй ещё раз', url: `/d/${w.debt_id}`, tag: `wd-${w.id}` });
 }
+// Через 7 дней после публикации — «вывод открыт» (проверяем раз в 10 минут)
+function notifyUnlocks() {
+  if (!PAYOUTS_ON) return; // выплаты ещё не включены — сообщим, когда включат
+  const due = db.prepare('SELECT * FROM debts WHERE unlock_notified = 0 AND created_at <= ? LIMIT 50').all(Date.now() - WITHDRAW_DELAY);
+  for (const d of due) {
+    db.prepare('UPDATE debts SET unlock_notified = 1 WHERE id = ?').run(d.id);
+    const p = payoutInfo(d);
+    if (p.available >= MIN_WITHDRAW) push.notifyUser(d.user_id, { title: 'Вывод открыт 💸', body: `Можно вывести ${rubPush(p.available)} ₽ на карту`, url: `/d/${d.id}`, tag: `unlock-${d.id}` });
+  }
+}
+setInterval(notifyUnlocks, 10 * 60e3).unref();
+setTimeout(notifyUnlocks, 5000).unref();
 function luhn(num) {
   let sum = 0;
   for (let i = 0; i < num.length; i++) {
@@ -585,6 +614,22 @@ async function api(req, res, url) {
     if (!u || !ok) return send(res, 401, { error: 'Неверная почта или пароль' });
     startSession(req, res, u.id);
     notify(`🔑 <b>Вход</b>: ${tgEsc(db.prepare('SELECT name FROM users WHERE id = ?').get(u.id).name)} · ${tgEsc(maskEmail(email))}`);
+    return send(res, 200, { ok: true });
+  }
+
+  // Уведомления в браузере
+  if (route === 'GET /api/push/key') return send(res, 200, { key: push.publicKey, on: user ? push.hasSubs(user.id) : false });
+  if (route === 'POST /api/push/subscribe') {
+    if (!user) return needAuth();
+    if (limited(`push:${user.id}`, 20, 36e5)) return tooMany(res);
+    const err = push.subscribe(user.id, body.subscription);
+    if (err) return send(res, 400, { error: err });
+    push.notifyUser(user.id, { title: 'Уведомления включены ✓', body: 'Напишем, когда тебе помогут, откроется вывод или придёт выплата', url: '/#/me', tag: 'hello' });
+    return send(res, 200, { ok: true });
+  }
+  if (route === 'POST /api/push/unsubscribe') {
+    if (!user) return needAuth();
+    push.unsubscribe(user.id, body.endpoint);
     return send(res, 200, { ok: true });
   }
 
