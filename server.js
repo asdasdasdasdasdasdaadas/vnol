@@ -485,6 +485,9 @@ const TBANK = {
 };
 const VERIFY_ON = !!(TBANK.key && TBANK.password);
 const VERIFY_PRICE = Number(process.env.VERIFY_PRICE) || 99;
+// Платная публикация: вместо помощи чужому долгу можно оплатить публикацию — защита от спама и фейков
+const PUBLISH_PRICE = Number(process.env.PUBLISH_PRICE) || 189;
+try { db.exec('ALTER TABLE fees ADD COLUMN promo_id INTEGER'); } catch {} // право куплено (платёж promos.id)
 // Подпись запросов и уведомлений Т-Банка: значения полей верхнего уровня (кроме Token и вложенных объектов) + Password,
 // отсортированные по имени поля, склеиваются и хэшируются SHA-256
 function tbankToken(obj) {
@@ -678,6 +681,11 @@ async function api(req, res, url) {
         const cur = db.prepare('SELECT * FROM promos WHERE id = ?').get(p.id);
         db.prepare('UPDATE promos SET bank_status = ?, payment_id = COALESCE(payment_id, ?) WHERE id = ?').run(st, String(n.PaymentId ?? ''), p.id);
         const final = cur.status === 'confirmed' || cur.status === 'refunded';
+        if (st === 'CONFIRMED' && n.Success !== false && Number(n.Amount) === cur.amount && !final && cur.kind === 'post') {
+          db.prepare("UPDATE promos SET status = 'confirmed', paid_at = ? WHERE id = ?").run(Date.now(), p.id);
+          db.prepare('INSERT INTO fees (user_id, promo_id, created_at) VALUES (?, ?, ?)').run(cur.user_id, p.id, Date.now());
+          return 'post';
+        }
         if (st === 'CONFIRMED' && n.Success !== false && Number(n.Amount) === cur.amount && !final) {
           db.prepare("UPDATE promos SET status = 'confirmed', paid_at = ? WHERE id = ?").run(Date.now(), p.id);
           const before = db.prepare('SELECT verified_at, verify_state FROM debts WHERE id = ?').get(cur.debt_id);
@@ -687,6 +695,7 @@ async function api(req, res, url) {
         if (st === 'AUTHORIZED' && cur.status === 'new') db.prepare("UPDATE promos SET status = 'authorized' WHERE id = ?").run(p.id);
         if (['REFUNDED', 'PARTIAL_REFUNDED', 'REVERSED'].includes(st) && cur.status === 'confirmed') {
           db.prepare("UPDATE promos SET status = 'refunded' WHERE id = ?").run(p.id);
+          if (cur.kind === 'post') db.prepare('DELETE FROM fees WHERE promo_id = ? AND used_by_debt IS NULL').run(p.id); // вернули деньги — право забираем, если не использовано
           db.prepare("UPDATE debts SET verify_state = NULL WHERE id = ? AND verify_state = 'pending'").run(cur.debt_id); // вернули, не проверив
           return 'refund';
         }
@@ -694,8 +703,9 @@ async function api(req, res, url) {
         return null;
       });
       if (done === 'paid') notify(`🔎 <b>Оплачена проверка</b> долга №${p.debt_id} · ${p.amount / 100} ₽ · ${uid(p.user_id)}\nПроверить: ${PUBLIC_URL}/#/admin`);
+      if (done === 'post') notify(`💳 <b>Оплачена публикация</b> · ${p.amount / 100} ₽ · ${uid(p.user_id)}`);
       if (done === 'double') notify(`⚠️ <b>Повторная оплата проверки</b> долга №${p.debt_id} · ${p.amount / 100} ₽ — долг уже на проверке или проверен. Верни платёж ${p.payment_id || n.PaymentId} в кабинете Т-Банка`);
-      if (done === 'refund') notify(`↩️ <b>Возврат за проверку</b>: ${p.amount / 100} ₽ · долг №${p.debt_id}`);
+      if (done === 'refund') notify(`↩️ <b>Возврат</b> за ${p.kind === 'post' ? 'публикацию' : `проверку долга №${p.debt_id}`}: ${p.amount / 100} ₽`);
     }
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     return res.end('OK');
@@ -763,7 +773,7 @@ async function api(req, res, url) {
   }
 
   if (route === 'GET /api/me') {
-    const cfg = { fee: POST_FEE, minPay: MIN_PAY, verifyPrice: VERIFY_ON ? VERIFY_PRICE : null };
+    const cfg = { fee: POST_FEE, minPay: MIN_PAY, verifyPrice: VERIFY_ON ? VERIFY_PRICE : null, publishPrice: VERIFY_ON ? PUBLISH_PRICE : null };
     if (!user) {
       let gid = guestIdOf(req);
       if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); } // чтобы выбранный долг не менялся
@@ -799,7 +809,7 @@ async function api(req, res, url) {
       return Number(r.lastInsertRowid);
     });
     if (id === -1) return send(res, 400, { error: 'У тебя уже есть открытый долг. Новый можно выложить, когда этот закроется (или удали его, пока нет пополнений)' });
-    if (!id) return send(res, 402, { error: `Сначала помоги любому чужому долгу от ${POST_FEE} ₽ — и сможешь выложить свой` });
+    if (!id) return send(res, 402, { error: `Сначала помоги любому чужому долгу от ${POST_FEE} ₽${VERIFY_ON ? ` или оплати публикацию ${PUBLISH_PRICE} ₽` : ''} — и сможешь выложить свой` });
     logConsent(req, user.id, ['public', 'truth', 'card_public'], id);
     notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${uid(user.id)}\n${PUBLIC_URL}/d/${id}`);
     return send(res, 200, { id });
@@ -1026,6 +1036,31 @@ async function api(req, res, url) {
       'Content-Security-Policy': "sandbox; default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin',
       ...(v.mime === 'application/pdf' ? { 'Content-Disposition': `attachment; filename="debt-${v.debt_id}-${v.id}.pdf"` } : {}) });
     return res.end(v.data);
+  }
+
+  // Платная публикация: оплатить право выложить долг (вместо помощи чужому долгу)
+  if (route === 'POST /api/publish/pay') {
+    if (!VERIFY_ON) return send(res, 503, { error: 'Оплата пока недоступна' });
+    if (!user) return needAuth();
+    if (limited(`pubpay:${user.id}`, 10, 36e5)) return tooMany(res);
+    if (openDebtOf(user.id)) return send(res, 400, { error: 'У тебя уже есть открытый долг' });
+    if (unusedFee(user.id)) return send(res, 400, { error: 'Ты уже можешь выложить долг — бесплатно' });
+    const email = db.prepare('SELECT email FROM users WHERE id = ?').get(user.id)?.email;
+    const amount = PUBLISH_PRICE * 100;
+    const orderId = `p${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
+    const desc = 'Публикация долга на сайте «в ноль.»';
+    const withReceipt = TBANK.taxation && email ? { Receipt: { Email: email, Taxation: TBANK.taxation,
+      Items: [{ Name: desc, Price: amount, Quantity: 1, Amount: amount, Tax: 'none', PaymentMethod: 'full_payment', PaymentObject: 'service' }] } } : {};
+    db.prepare("INSERT INTO promos (order_id, debt_id, user_id, kind, amount, created_at) VALUES (?, 0, ?, 'post', ?, ?)").run(orderId, user.id, amount, Date.now());
+    const r = await tbank('Init', { Amount: amount, OrderId: orderId, Description: desc,
+      NotificationURL: `${PUBLIC_URL}/api/pay/tbank`, SuccessURL: `${PUBLIC_URL}/?pay=post`, FailURL: `${PUBLIC_URL}/?pay=fail`, ...withReceipt });
+    if (!r?.Success || !r.PaymentURL) {
+      db.prepare("UPDATE promos SET status = 'canceled', bank_status = ? WHERE order_id = ?").run(String(r?.ErrorCode || 'net'), orderId);
+      if (r) console.error('tbank init', r.ErrorCode, r.Message, r.Details);
+      return send(res, 502, { error: 'Банк не ответил — попробуй ещё раз чуть позже' });
+    }
+    db.prepare('UPDATE promos SET payment_id = ? WHERE order_id = ?').run(String(r.PaymentId), orderId);
+    return send(res, 200, { url: r.PaymentURL });
   }
 
   // Все долги списком: сортировка по сумме, собранному, свежести; открытые или закрытые

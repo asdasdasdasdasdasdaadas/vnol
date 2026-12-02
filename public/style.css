@@ -624,3 +624,23 @@ textarea.field.vcomment { width: 100%; margin-top: 12px; resize: vertical; heigh
 .adm-count { color: #1fa35b; }
 .adm-vcom { margin: 6px 0 0; font-size: 13px; white-space: pre-wrap; }
 .adm-vdocs { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 6px; font-size: 13px; }
+
+/* выложить долг: помочь или оплатить */
+.pchoice .lead { margin-bottom: 18px; }
+.pc-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.pc-opt { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; padding: 20px; border-radius: 24px; border: 1.5px solid rgba(20,21,18,.09); background: #fff; text-align: left; font: inherit; color: inherit; cursor: pointer; transition: border-color .15s, transform .15s, box-shadow .15s; }
+.pc-opt:hover { border-color: #1fa35b; transform: translateY(-2px); box-shadow: 0 18px 40px -24px rgba(19,119,63,.5); }
+.pc-opt:disabled { opacity: .6; transform: none; cursor: wait; }
+.pc-opt.pay { background: linear-gradient(160deg, #f1faf4, #fff 60%); border-color: #bfe4cc; }
+.pc-tag { padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 500; color: #fff; background: #141512; }
+.pc-tag.free { color: #13773f; background: #daf2e3; }
+.pc-opt b { margin-top: 6px; font-size: 17px; font-weight: 600; }
+.pc-sum { font: 500 28px/1.1 Unbounded, sans-serif; letter-spacing: -.03em; }
+.pc-txt { font-size: 13.5px; line-height: 1.45; color: var(--muted); flex: 1; }
+.pc-go { margin-top: 8px; font-size: 14px; font-weight: 600; color: #13773f; }
+.pc-why { display: flex; gap: 14px; margin-top: 16px; padding: 18px; border-radius: 22px; background: #f4f3ef; }
+.pc-why b { display: block; font-size: 15px; }
+.pc-why p { margin: 6px 0 0; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+.pc-why .pc-small { font-size: 12.5px; }
+.pc-err { text-align: center; }
+@media (max-width: 560px) { .pc-opts { grid-template-columns: 1fr; } .pc-why { flex-direction: column; } }
