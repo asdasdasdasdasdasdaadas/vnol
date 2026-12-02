@@ -38,6 +38,8 @@ const TG = {                                    // уведомления в Tel
 // (Payout API включает поддержка Anore). До этого авторы видят «вывод скоро».
 const PAYOUTS_ON = process.env.PAYOUTS_ENABLED === '1' || (!process.env.ANORE_API_KEY && process.env.PAYOUTS_ENABLED !== '0');
 const ENTRY_DEBT_ID = Number(process.env.ENTRY_DEBT_ID) || 1; // первая помощь (право выложить свой долг) — этому долгу
+// Какой доле людей вместо долга №ENTRY_DEBT_ID показывать для первой помощи случайный долг (0.5 = половине)
+const ENTRY_RANDOM_SHARE = Math.min(1, Math.max(0, Number(process.env.ENTRY_RANDOM_SHARE ?? 0.5)));
 const POST_FEE = 100;          // минимальная помощь чужому долгу, которая даёт право выложить свой, ₽
 const MIN_PAY = 10;            // минимальный платёж, ₽
 const MAX_DEBT = 10_000_000;   // максимальная сумма долга, ₽
@@ -132,6 +134,11 @@ db.exec(`
     ip TEXT, ua TEXT,
     created_at INTEGER NOT NULL
   );
+  CREATE TABLE IF NOT EXISTS entry_picks (        -- какой долг показали человеку для «первой помощи»: 50% — №1, 50% — случайный
+    k TEXT PRIMARY KEY,                           -- u:<id пользователя> или g:<метка гостя>
+    debt_id INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS reports (            -- жалобы на долги
     id INTEGER PRIMARY KEY,
     debt_id INTEGER NOT NULL REFERENCES debts(id),
@@ -145,10 +152,6 @@ try { db.exec('ALTER TABLE debts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
 try { db.exec('ALTER TABLE users ADD COLUMN deleted_at INTEGER'); } catch {}
 try { db.exec('ALTER TABLE invoices ADD COLUMN wish TEXT'); } catch {}   // пожелание автору долга (необязательно)
 try { db.exec('ALTER TABLE payments ADD COLUMN wish TEXT'); } catch {}   // показывается на странице долга только после оплаты
-// Первые 100 ₽ на долг №1: половина остаётся ему, половина уходит случайному открытому долгу
-try { db.exec('ALTER TABLE invoices ADD COLUMN split_amt INTEGER NOT NULL DEFAULT 0'); } catch {} // сколько из счёта отдать случайному долгу
-try { db.exec('ALTER TABLE invoices ADD COLUMN split_debt INTEGER'); } catch {}                 // какому долгу ушла половина (после оплаты)
-try { db.exec('ALTER TABLE payments ADD COLUMN split_of INTEGER'); } catch {}                   // эта часть — половина от счёта №…
 
 // Миграция: помощь долгу №1 теперь копится (35 + 65 = право выложить долг)
 try { db.exec('ALTER TABLE invoices ADD COLUMN credit_used INTEGER NOT NULL DEFAULT 0'); } catch {}
@@ -239,7 +242,7 @@ function statsText() {
   const open = one('SELECT COUNT(*) AS v FROM debts WHERE paid < amount'), closed = one('SELECT COUNT(*) AS v FROM debts WHERE paid >= amount');
   const debtsDay = one('SELECT COUNT(*) AS v FROM debts WHERE created_at > ?', day);
   const raised = one('SELECT COALESCE(SUM(amount),0) AS v FROM payments'), raisedDay = one('SELECT COALESCE(SUM(amount),0) AS v FROM payments WHERE created_at > ?', day);
-  const paysDay = one('SELECT COUNT(*) AS v FROM payments WHERE split_of IS NULL AND created_at > ?', day);
+  const paysDay = one('SELECT COUNT(*) AS v FROM payments WHERE created_at > ?', day);
   const out = one("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE status = 'paid'");
   const outWait = one("SELECT COALESCE(SUM(amount),0) AS v FROM withdrawals WHERE status IN ('pending','approved')");
   return `📊 <b>Статистика</b>\n\n👤 Пользователей: <b>${users}</b> (+${usersDay} за сутки)\n📝 Долгов открыто: <b>${open}</b>, закрыто: ${closed} (+${debtsDay} новых)\n` +
@@ -304,6 +307,7 @@ function grantFees(userId) {
     acc += inv.amount; batch.push(inv.id);
     if (acc >= POST_FEE || inv.earn_post === 2) {
       db.prepare('INSERT OR IGNORE INTO fees (user_id, invoice_id, created_at) VALUES (?, ?, ?)').run(userId, inv.id, Date.now());
+      db.prepare('DELETE FROM entry_picks WHERE k = ?').run(`u:${userId}`); // следующий раз — снова 50 на 50
       db.prepare(`UPDATE invoices SET credit_used = 1 WHERE id IN (${batch.map(() => '?').join(',')})`).run(...batch);
       acc = 0; batch = [];
     }
@@ -324,70 +328,32 @@ function earnedBy(inv) {
   return creditOf(null, inv.guest_id) >= POST_FEE; // гость: засчитается после регистрации
 }
 
-// Случайный открытый долг для второй половины: не №1, не долг жертвователя, не скрытый.
-// Сначала ищем тот, где осталось не меньше половины; если таких нет — любой, куда влезет хоть что-то.
-function splitTarget(inv, need) {
-  const base = `SELECT * FROM debts WHERE paid < amount AND hidden = 0 AND id != ?
-    AND user_id NOT IN (SELECT user_id FROM guest_links WHERE gid = ?) AND user_id != ?`;
-  const args = [inv.debt_id, inv.guest_id || '', inv.user_id || 0];
-  return db.prepare(`${base} AND amount - paid >= ? ORDER BY RANDOM() LIMIT 1`).get(...args, need)
-    || db.prepare(`${base} ORDER BY RANDOM() LIMIT 1`).get(...args);
-}
-
 function settleInvoice(invId) {
   const done = tx(() => {
     const changed = db.prepare("UPDATE invoices SET status = 'paid', paid_at = ? WHERE id = ? AND status != 'paid'").run(Date.now(), invId).changes;
     if (!changed) return null;
     const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
-    let main = inv.amount, split = null;
-    if (inv.split_amt > 0) {
-      const t = splitTarget(inv, inv.split_amt);
-      if (t) {
-        const part = Math.min(inv.split_amt, t.amount - t.paid);
-        main -= part;
-        db.prepare('INSERT INTO payments (invoice_id, debt_id, user_id, guest_id, amount, split_of, created_at) VALUES (NULL, ?, ?, ?, ?, ?, ?)')
-          .run(t.id, inv.user_id, inv.guest_id, part, inv.id, Date.now());
-        db.prepare('UPDATE debts SET paid = paid + ? WHERE id = ?').run(part, t.id);
-        db.prepare('UPDATE invoices SET split_debt = ? WHERE id = ?').run(t.id, inv.id);
-        split = { debtId: t.id, amount: part };
-      }
-    }
     db.prepare('INSERT INTO payments (invoice_id, debt_id, user_id, guest_id, amount, wish, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(inv.id, inv.debt_id, inv.user_id, inv.guest_id, main, inv.wish || null, Date.now());
-    db.prepare('UPDATE debts SET paid = paid + ? WHERE id = ?').run(main, inv.debt_id);
+      .run(inv.id, inv.debt_id, inv.user_id, inv.guest_id, inv.amount, inv.wish || null, Date.now());
+    db.prepare('UPDATE debts SET paid = paid + ? WHERE id = ?').run(inv.amount, inv.debt_id);
     if (inv.earn_post && inv.user_id) grantFees(inv.user_id);
-    return { inv, main, split };
+    return inv;
   });
   if (!done) return;
-  const { inv, main, split } = done;
-  announcePayment(inv.debt_id, main, inv.user_id, inv.wish, split ? `\n↪️ Половина (${rubTg(split.amount)} ₽) — случайному долгу №${split.debtId}` : '');
-  if (split) announcePayment(split.debtId, split.amount, inv.user_id, null, `\n↩️ Вторая половина помощи долгу №${inv.debt_id}`);
-}
-
-// Сообщение в канал и пуши автору / помогавшим
-function announcePayment(debtId, amount, donorId, wish, extra = '') {
-  const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(debtId);
-  const who = donorId ? uid(donorId) : 'гость';
+  const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(done.debt_id);
+  const who = done.user_id ? uid(done.user_id) : 'гость';
   const left = Math.max(0, d.amount - d.paid);
-  notify(`💸 <b>Пополнение +${rubTg(amount)} ₽</b>\nДолг №${d.id} «${tgEsc(d.title)}» (автор #${d.user_id})\nОт: ${who}\n` +
-    (wish ? `💬 «${tgEsc(wish)}»\n` : '') +
-    (left ? `Осталось: ${rubTg(left)} ₽ из ${rubTg(d.amount)} ₽` : '🎉 Долг закрыт в ноль!') + extra + `\n${PUBLIC_URL}/d/${d.id}`);
+  notify(`💸 <b>Пополнение +${rubTg(done.amount)} ₽</b>\nДолг №${d.id} «${tgEsc(d.title)}» (автор #${d.user_id})\nОт: ${who}\n` +
+    (done.wish ? `💬 «${tgEsc(done.wish)}»\n` : '') +
+    (left ? `Осталось: ${rubTg(left)} ₽ из ${rubTg(d.amount)} ₽` : '🎉 Долг закрыт в ноль!') + `\n${PUBLIC_URL}/d/${d.id}`);
   // автору — каждое пополнение; помогавшим — когда долг закрыт
   push.notifyUser(d.user_id, left
-    ? { title: `+${rubPush(amount)} ₽ на твой долг`, body: wish ? `«${wish}» · осталось ${rubPush(left)} ₽` : `«${d.title}» — осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
+    ? { title: `+${rubPush(done.amount)} ₽ на твой долг`, body: done.wish ? `«${done.wish}» · осталось ${rubPush(left)} ₽` : `«${d.title}» — осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
     : { title: 'Твой долг в ноль! 🎉', body: `«${d.title}» закрыт полностью. Спасибо всем, кто помог`, url: `/d/${d.id}`, tag: `debt-${d.id}` });
   if (!left) {
     const helpers = db.prepare('SELECT DISTINCT user_id FROM payments WHERE debt_id = ? AND user_id IS NOT NULL AND user_id != ?').all(d.id, d.user_id);
     for (const h of helpers) push.notifyUser(h.user_id, { title: 'Долг закрыт в ноль 🎉', body: `«${d.title}» — ты помог его закрыть`, url: `/d/${d.id}`, tag: `closed-${d.id}` });
   }
-}
-
-// Куда ушла половина (для ответа после оплаты)
-function splitInfo(inv) {
-  if (!inv.split_debt) return null;
-  const p = db.prepare('SELECT amount FROM payments WHERE split_of = ?').get(inv.id);
-  const d = db.prepare('SELECT id, title FROM debts WHERE id = ?').get(inv.split_debt);
-  return p && d ? { debtId: d.id, title: d.title, amount: p.amount } : null;
 }
 
 // Спрашиваем у Anore статус счёта (не чаще раза в 3 секунды на счёт — так требует Anore)
@@ -487,6 +453,8 @@ function startSession(req, res, userId) {
   let gid = guestIdOf(req);
   if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); }
   db.prepare('INSERT OR IGNORE INTO guest_links (gid, user_id) VALUES (?, ?)').run(gid, userId);
+  // гость уже копил на показанный ему долг — после входа продолжаем с тем же долгом
+  db.prepare("INSERT OR IGNORE INTO entry_picks (k, debt_id, created_at) SELECT ?, debt_id, created_at FROM entry_picks WHERE k = ?").run(`u:${userId}`, `g:${gid}`);
   claimGuest(userId, gid);
 }
 
@@ -553,7 +521,23 @@ const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? 
 const nobodyToHelp = (userId) => !db.prepare('SELECT 1 FROM debts WHERE paid < amount AND hidden = 0 AND user_id != ? LIMIT 1').get(userId);
 const publicDebt = (id) => db.prepare(`${DEBT_SELECT} WHERE d.id = ?`).get(id);
 // Долг, которому идёт первая помощь (дающая право выложить свой). Если он закрыт или свой — подходит любой.
-const entryDebt = (userId) => db.prepare('SELECT * FROM debts WHERE id = ? AND paid < amount AND hidden = 0 AND user_id != ?').get(ENTRY_DEBT_ID, userId || 0);
+// Долг для «первой помощи» (она даёт право выложить свой). Половине людей показываем долг №ENTRY_DEBT_ID,
+// половине — случайный открытый чужой долг. Выбор запоминаем за человеком, пока он не заработает право
+// (или пока этот долг не закроется), — засчитывается помощь именно показанному долгу.
+const ENTRY_OK = `paid < amount AND hidden = 0 AND user_id != ? AND user_id NOT IN (SELECT user_id FROM guest_links WHERE gid = ?)`;
+function entryDebt(userId, gid) {
+  const key = userId ? `u:${userId}` : gid ? `g:${gid}` : null;
+  const args = [userId || 0, gid || ''];
+  const okDebt = (id) => db.prepare(`SELECT * FROM debts WHERE id = ? AND ${ENTRY_OK}`).get(id, ...args);
+  const pick = key && db.prepare('SELECT debt_id FROM entry_picks WHERE k = ?').get(key);
+  const kept = pick && okDebt(pick.debt_id);
+  if (kept) return kept;
+  const first = okDebt(ENTRY_DEBT_ID);
+  const random = () => db.prepare(`SELECT * FROM debts WHERE id != ? AND ${ENTRY_OK} ORDER BY RANDOM() LIMIT 1`).get(ENTRY_DEBT_ID, ...args);
+  const d = first && crypto.randomInt(1_000_000) >= ENTRY_RANDOM_SHARE * 1_000_000 ? first : (random() || first);
+  if (d && key) db.prepare('INSERT INTO entry_picks (k, debt_id, created_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET debt_id = excluded.debt_id, created_at = excluded.created_at').run(key, d.id, Date.now());
+  return d || null;
+}
 const isAdmin = (user) => !!user && ADMIN_EMAILS.has(db.prepare('SELECT email FROM users WHERE id = ?').get(user.id)?.email);
 // Скрытый долг видят только автор и админ; остальным — «нет такого долга»
 const visibleDebt = (id, user) => { const d = publicDebt(id); return d && (!d.hidden || (user && (d.user_id === user.id || isAdmin(user)))) ? d : null; };
@@ -729,9 +713,10 @@ async function api(req, res, url) {
   if (route === 'GET /api/me') {
     const cfg = { fee: POST_FEE, minPay: MIN_PAY };
     if (!user) {
-      const gid = guestIdOf(req);
+      let gid = guestIdOf(req);
+      if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); } // чтобы выбранный долг не менялся
       const mineIds = gid ? db.prepare('SELECT user_id FROM guest_links WHERE gid = ?').all(gid).map((r) => r.user_id) : [];
-      return send(res, 200, { user: null, ...cfg, entryId: entryDebt(0)?.id || null, credit: creditOf(null, gid), mineIds });
+      return send(res, 200, { user: null, ...cfg, entryId: entryDebt(0, gid)?.id || null, credit: creditOf(null, gid), mineIds });
     }
     const open = openDebtOf(user.id);
     return send(res, 200, { user: { id: user.id, name: user.name, openDebt: open ? open.id : null, admin: isAdmin(user) || undefined,
@@ -833,19 +818,15 @@ async function api(req, res, url) {
     if (w.error) return send(res, 400, { error: w.error });
     // Помощь от POST_FEE ₽ (или закрытие долга целиком) даёт право выложить свой долг один раз
     // …но только если это долг №ENTRY_DEBT_ID (пока он открыт)
-    const entry = entryDebt(user ? user.id : 0);
+    const entry = entryDebt(user ? user.id : 0, user ? null : guestId);
     const earnPost = !entry || entry.id === d.id ? (amount === left ? 2 : 1) : 0; // любая сумма копится
-    // Помощь долгу №1 в счёт права выложить свой: из первых POST_FEE ₽ половина уходит случайному долгу.
-    // Если этот платёж закрывает долг №1 целиком — делить нечего.
-    const counted = entry && entry.id === d.id && earnPost === 1 ? Math.max(0, Math.min(amount, POST_FEE - creditOf(user?.id, guestId))) : 0;
-    const splitAmt = Math.floor(counted / 2);
-    const invId = Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, wish, split_amt, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .run(user ? user.id : null, guestId, d.id, amount, earnPost, w.wish, splitAmt, Date.now()).lastInsertRowid);
+    const invId = Number(db.prepare('INSERT INTO invoices (user_id, guest_id, debt_id, amount, earn_post, wish, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(user ? user.id : null, guestId, d.id, amount, earnPost, w.wish, Date.now()).lastInsertRowid);
 
     if (!ANORE.key) { // демо-режим
       settleInvoice(invId);
       const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
-      return send(res, 200, { debt: publicDebt(d.id), paid: amount, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user, split: splitInfo(inv) });
+      return send(res, 200, { debt: publicDebt(d.id), paid: amount, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
     }
     try {
       const p = await anore('POST', '/payments', {
@@ -1051,7 +1032,7 @@ async function api(req, res, url) {
       await checkInvoice(inv);
       inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(inv.id);
     }
-    return send(res, 200, { status: inv.status, amount: inv.amount, earnedPost: earnedBy(inv), credit: creditOf(inv.user_id, inv.guest_id), guest: !inv.user_id, debt: publicDebt(inv.debt_id), split: inv.status === 'paid' ? splitInfo(inv) : null });
+    return send(res, 200, { status: inv.status, amount: inv.amount, earnedPost: earnedBy(inv), credit: creditOf(inv.user_id, inv.guest_id), guest: !inv.user_id, debt: publicDebt(inv.debt_id) });
   }
 
   send(res, 404, { error: 'Не найдено' });
@@ -1093,13 +1074,13 @@ function seoHead({ title, description, pathName = '/', noindex = false, type = '
 function fullStats() {
   const one = (sql, ...a) => db.prepare(sql).get(...a);
   const now = Date.now(), day = 864e5;
-  const tot = one('SELECT COALESCE(SUM(CASE WHEN split_of IS NULL THEN 1 ELSE 0 END),0) AS n, COALESCE(SUM(amount),0) AS sum, COALESCE(MAX(amount),0) AS max FROM payments');
+  const tot = one('SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS sum, COALESCE(MAX(amount),0) AS max FROM payments');
   const helpers = one("SELECT COUNT(DISTINCT COALESCE('u' || user_id, 'g' || guest_id)) AS n FROM payments").n;
   const debts = one('SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN paid >= amount THEN 1 ELSE 0 END),0) AS closed FROM debts');
-  const today = one('SELECT COALESCE(SUM(CASE WHEN split_of IS NULL THEN 1 ELSE 0 END),0) AS n, COALESCE(SUM(amount),0) AS sum FROM payments WHERE created_at > ?', now - day);
+  const today = one('SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS sum FROM payments WHERE created_at > ?', now - day);
   // по дням за 14 дней (по Москве)
   const msk = 3 * 36e5, start = Math.floor((now + msk) / day) * day - msk - 13 * day;
-  const rows = db.prepare('SELECT CAST((created_at + ?) / ? AS INTEGER) AS d, SUM(CASE WHEN split_of IS NULL THEN 1 ELSE 0 END) AS n, SUM(amount) AS sum FROM payments WHERE created_at >= ? GROUP BY d').all(msk, day, start);
+  const rows = db.prepare('SELECT CAST((created_at + ?) / ? AS INTEGER) AS d, COUNT(*) AS n, SUM(amount) AS sum FROM payments WHERE created_at >= ? GROUP BY d').all(msk, day, start);
   const byDay = Array.from({ length: 14 }, (_, i) => {
     const d = Math.floor((start + msk) / day) + i, r = rows.find((x) => x.d === d);
     return { date: new Date(d * day).toISOString().slice(0, 10), n: r ? r.n : 0, sum: r ? r.sum : 0 };
