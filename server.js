@@ -1297,22 +1297,30 @@ async function api(req, res, url) {
     const funnel = db.prepare("SELECT COUNT(*) AS started, COALESCE(SUM(status IN ('confirmed', 'refunded')), 0) AS paid FROM promos WHERE created_at > ?").get(since.month);
     const unusedPosts = db.prepare('SELECT COUNT(*) AS n FROM fees WHERE promo_id IS NOT NULL AND used_by_debt IS NULL').get().n;
     const pendingVerify = db.prepare("SELECT COUNT(*) AS n FROM debts WHERE verify_state = 'pending'").get().n;
-    const msk = 3 * 36e5, start = Math.floor((now + msk) / day) * day - msk - 13 * day;
-    const dr = db.prepare("SELECT CAST((paid_at + ?) / ? AS INTEGER) AS d, COUNT(*) AS n, SUM(amount) AS sum FROM promos WHERE status = 'confirmed' AND paid_at >= ? GROUP BY d").all(msk, day, start);
-    const byDay = Array.from({ length: 14 }, (_, i) => {
-      const d = Math.floor((start + msk) / day) + i, r = dr.find((x) => x.d === d);
-      return { date: new Date(d * day).toISOString().slice(0, 10), n: r ? r.n : 0, sum: r ? r.sum / 100 : 0 };
-    });
+    // ряды для графиков по московскому времени: 30 дней, 48 часов, распределение по часам суток (30 дней)
+    const msk = 3 * 36e5, hour = 36e5;
+    const series = (unit, count) => {
+      const cur = Math.floor((now + msk) / unit), from = (cur - count + 1) * unit - msk;
+      const rows = db.prepare("SELECT CAST((paid_at + ?) / ? AS INTEGER) AS b, kind, COUNT(*) AS n, SUM(amount) AS sum FROM promos WHERE status = 'confirmed' AND paid_at >= ? GROUP BY b, kind").all(msk, unit, from);
+      return Array.from({ length: count }, (_, i) => {
+        const b = cur - count + 1 + i, o = { t: b * unit, n: 0, sum: 0, post: 0, verify: 0 };
+        for (const r of rows) if (r.b === b) { o.n += r.n; o.sum += r.sum / 100; if (r.kind in o) o[r.kind] += r.sum / 100; }
+        return o;
+      });
+    };
+    const byDay = series(day, 30), byHour = series(hour, 48);
+    const hr = db.prepare("SELECT CAST(((paid_at + ?) % ?) / ? AS INTEGER) AS h, COUNT(*) AS n, SUM(amount) AS sum FROM promos WHERE status = 'confirmed' AND paid_at >= ? GROUP BY h").all(msk, day, hour, since.month);
+    const hourOfDay = Array.from({ length: 24 }, (_, h) => { const r = hr.find((x) => x.h === h); return { h, n: r ? r.n : 0, sum: r ? r.sum / 100 : 0 }; });
     const recent = db.prepare(`SELECT id, kind, amount / 100 AS amount, status, bank_status, debt_id, user_id, created_at, paid_at FROM promos
       WHERE status != 'new' OR created_at > ? ORDER BY COALESCE(paid_at, created_at) DESC LIMIT 30`).all(now - day);
-    return send(res, 200, { periods, refunds: { n: refunds.n, sum: refunds.sum / 100 }, funnel, unusedPosts, pendingVerify, byDay, recent,
+    return send(res, 200, { periods, refunds: { n: refunds.n, sum: refunds.sum / 100 }, funnel, unusedPosts, pendingVerify, byDay, byHour, hourOfDay, recent,
       prices: { post: PUBLISH_PRICE, verify: VERIFY_PRICE }, on: VERIFY_ON, paidPost: PAID_POST, now });
   }
 
   // Админка: очередь оплаченных проверок
   if (route === 'GET /api/admin/verify') {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
-    const rows = db.prepare(`SELECT d.id, d.title, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.hidden, u.name AS author,
+    const rows = db.prepare(`SELECT d.id, d.title, SUBSTR(d.story, 1, 600) AS story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.hidden, u.name AS author,
         (SELECT COUNT(*) FROM proofs pr WHERE pr.debt_id = d.id) AS proofs,
         (SELECT MAX(paid_at) FROM promos p WHERE p.debt_id = d.id AND p.status = 'confirmed') AS paid_at, d.verify_comment AS comment
       FROM debts d JOIN users u ON u.id = d.user_id WHERE d.verify_state = 'pending' ORDER BY paid_at LIMIT 200`).all();

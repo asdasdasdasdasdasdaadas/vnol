@@ -751,7 +751,7 @@ async function adminView() {
   const KIND = { post: 'Публикация', verify: 'Проверка' };
   const PST = { confirmed: ['оплачено', 'ok'], refunded: ['возврат', 'bad'], canceled: ['отменено', 'off'], authorized: ['резерв', 'wait'], new: ['не оплачено', 'off'] };
   api('/admin/payments').then((r) => {
-    const P = r.periods, maxD = Math.max(1, ...r.byDay.map((d) => d.sum));
+    const P = r.periods;
     const conv = r.funnel.started ? Math.round(r.funnel.paid / r.funnel.started * 100) : 0;
     const per = (k, t) => `<div class="ap-card"><span>${t}</span><b>${rub(P[k].sum)} ₽</b><em>${P[k].n} ${plural(P[k].n, 'оплата', 'оплаты', 'оплат')}</em></div>`;
     $('#admPay').innerHTML = `${r.on ? '' : '<p class="adm-state">Эквайринг не подключён — нет ключей Т-Банка в vnol.env</p>'}
@@ -767,37 +767,92 @@ async function adminView() {
         <span>Оплачено, но долг не выложен: <b>${r.unusedPosts}</b></span>
         <span>Возвраты: <b>${r.refunds.n}</b> <small>${rub(r.refunds.sum)} ₽</small></span>
       </div>
-      <div class="ap-chart">${r.byDay.map((d) => `<div title="${d.date}: ${d.n} · ${rub(d.sum)} ₽"><i data-h="${d.sum ? Math.max(4, d.sum / maxD * 100) : 0}"></i><span>${Number(d.date.slice(8))}</span></div>`).join('')}</div>
+      <div class="ap-chartbox">
+        <div class="adm-chips" id="apTabs"><button class="chip on" data-v="day">По дням · 30 дн</button><button class="chip" data-v="hour">По часам · 48 ч</button><button class="chip" data-v="hod">Время суток · 30 дн</button></div>
+        <div class="ap-legend"><span class="ap-lp">Публикации</span><span class="ap-lv">Проверки</span></div>
+        <div class="ap-chart" id="apChart"></div>
+        <div class="ap-pick" id="apPick"></div>
+        <div class="ap-table" id="apTable"></div>
+      </div>
       <div class="ap-list">${r.recent.length ? r.recent.map((p) => `<div class="ap-row">
           <span class="ap-st ${(PST[p.status] || ['', ''])[1]}">${(PST[p.status] || [p.status])[0]}</span>
           <b>${KIND[p.kind] || esc(p.kind)}</b>${p.debt_id ? ` <a href="#/d/${p.debt_id}">№${p.debt_id}</a>` : ''}
           <span class="ap-u">пользователь #${p.user_id}</span>
           <span class="ap-sum">${rub(p.amount)} ₽</span>
           <time>${ago(r.now - (p.paid_at || p.created_at))}</time></div>`).join('') : '<p class="adm-state">Оплат пока нет</p>'}</div>`;
-    requestAnimationFrame(() => {
-      $('#admPay').querySelectorAll('.ap-bar u').forEach((u) => { u.style.width = u.dataset.w + '%'; });
-      $('#admPay').querySelectorAll('.ap-chart i').forEach((i) => { i.style.height = i.dataset.h + '%'; });
+    requestAnimationFrame(() => { $('#admPay').querySelectorAll('.ap-bar u').forEach((u) => { u.style.width = u.dataset.w + '%'; }); });
+    // графики: по дням / по часам / по времени суток (МСК)
+    const MON = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+    const dt = (t) => new Date(t);
+    const fmt = {
+      day: { list: r.byDay, tick: (d, i) => (i % 3 === 0 || i === r.byDay.length - 1) ? String(dt(d.t).getUTCDate()) : '', label: (d) => `${dt(d.t).getUTCDate()} ${MON[dt(d.t).getUTCMonth()]}` },
+      hour: { list: r.byHour, tick: (d) => dt(d.t).getUTCHours() % 6 === 0 ? String(dt(d.t).getUTCHours()).padStart(2, '0') : '', label: (d) => `${dt(d.t).getUTCDate()} ${MON[dt(d.t).getUTCMonth()]}, ${String(dt(d.t).getUTCHours()).padStart(2, '0')}:00–${String((dt(d.t).getUTCHours() + 1) % 24).padStart(2, '0')}:00` },
+      hod: { list: r.hourOfDay, tick: (d) => d.h % 3 === 0 ? String(d.h) : '', label: (d) => `${String(d.h).padStart(2, '0')}:00–${String((d.h + 1) % 24).padStart(2, '0')}:00, за 30 дней` },
+    };
+    const pickTxt = (f, d) => `<b>${f.label(d)}</b> · ${rub(d.sum)} ₽ · ${d.n} ${plural(d.n, 'оплата', 'оплаты', 'оплат')}${d.post != null && d.n ? ` <small>(публикации ${rub(d.post)} ₽, проверки ${rub(d.verify)} ₽)</small>` : ''}`;
+    const draw = (mode) => {
+      const f = fmt[mode], L = f.list, max = Math.max(1, ...L.map((d) => d.sum));
+      const tot = L.reduce((a, d) => ({ n: a.n + d.n, sum: a.sum + d.sum }), { n: 0, sum: 0 });
+      $('#apChart').innerHTML = L.map((d, i) => {
+        const hp = d.post != null ? d.post / max * 100 : d.sum / max * 100, hv = d.verify != null ? d.verify / max * 100 : 0;
+        return `<div data-i="${i}"><b class="ap-stack"><i class="ap-v" data-h="${hv}"></i><i class="ap-p" data-h="${hp}"></i></b><span>${f.tick(d, i)}</span></div>`;
+      }).join('');
+      const best = L.reduce((a, d) => (d.sum > a.sum ? d : a), L[0]);
+      const def = `Всего: <b>${rub(tot.sum)} ₽</b> · ${tot.n} ${plural(tot.n, 'оплата', 'оплаты', 'оплат')}${best && best.sum ? ` · пик — ${f.label(best)}, ${rub(best.sum)} ₽` : ''}`;
+      $('#apPick').innerHTML = def;
+      const rows = L.map((d, i) => [d, i]).filter(([d]) => d.n);
+      if (mode !== 'hod') rows.reverse();
+      $('#apTable').innerHTML = rows.length ? `<div class="ap-tr ap-th"><span>${mode === 'hod' ? 'Час' : mode === 'day' ? 'День' : 'Час'}</span><span>Оплат</span><span>Сумма</span></div>` + rows.map(([d]) => `<div class="ap-tr"><span>${f.label(d)}</span><span>${d.n}</span><span>${rub(d.sum)} ₽</span></div>`).join('') : '<p class="adm-state">За этот период оплат нет</p>';
+      $('#apChart').querySelectorAll('[data-i]').forEach((el) => {
+        const d = L[Number(el.dataset.i)];
+        el.onmouseenter = el.onclick = () => { $('#apPick').innerHTML = pickTxt(f, d); };
+        el.onmouseleave = () => { $('#apPick').innerHTML = def; };
+      });
+      requestAnimationFrame(() => $('#apChart').querySelectorAll('i[data-h]').forEach((i) => { i.style.height = i.dataset.h + '%'; }));
+    };
+    $('#apTabs').querySelectorAll('.chip').forEach((b) => b.onclick = () => {
+      $('#apTabs').querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === b)); draw(b.dataset.v);
     });
+    draw('day');
   }).catch(() => {});
   // Оплаченные проверки: одобрить (галочка) или отклонить (с причиной и автовозвратом)
+  const REASONS = ['Документы не читаются', 'Документы не подтверждают долг', 'Сумма не совпадает с документами', 'Имя в документах не совпадает', 'Похоже на подделку'];
   const loadVerify = async () => {
     const r = await api('/admin/verify').catch(() => null);
     if (!r) return;
     $('#admVerN').textContent = r.rows.length ? r.rows.length : '';
-    $('#admVerify').innerHTML = r.rows.length ? r.rows.map((d) => `<div class="adm-vrow" data-id="${d.id}">
-        <a href="#/d/${d.id}"><b>№${d.id}</b> «${esc(d.title)}»</a> · ${esc(d.author)} · ${rub(d.amount)} ₽ · подтверждений: ${d.proofs}${d.hidden ? ' · <b>скрыт</b>' : ''}
-        ${d.comment ? `<p class="adm-vcom">${esc(d.comment)}</p>` : ''}
-        <div class="adm-vdocs">${d.vdocs.map((v, i) => `<a href="/api/vdocs/${v.id}" target="_blank" rel="noopener">${v.mime === 'application/pdf' ? 'PDF' : 'Фото'} ${i + 1}</a>`).join('')}</div>
-        <div class="adm-vact"><button class="btn" data-a="ok">Проверено ✓</button><input class="field" placeholder="причина отказа — увидит автор" maxlength="300"><button class="btn ghost" data-a="no">Отклонить</button></div>
-      </div>`).join('') : '<p class="adm-state">Очередь пуста</p>';
-    $('#admVerify').querySelectorAll('button[data-a]').forEach((b) => b.onclick = async () => {
-      const row = b.closest('.adm-vrow');
+    if (!r.rows.length) { $('#admVerify').innerHTML = '<p class="adm-state">Очередь пуста — всё проверено 🎉</p>'; return; }
+    const d = r.rows[0];
+    $('#admVerify').innerHTML = `<div class="mv-card" data-id="${d.id}">
+        <div class="mv-top"><span class="mv-n">1 из ${r.rows.length}</span><a href="#/d/${d.id}" target="_blank" rel="noopener">открыть долг №${d.id} ↗</a></div>
+        <h3>${esc(d.title)}</h3>
+        <p class="mv-meta">${esc(d.author)} · долг <b>${rub(d.amount)} ₽</b>${d.hidden ? ' · <b>скрыт</b>' : ''}</p>
+        ${d.story ? `<p class="mv-story">${esc(d.story)}</p>` : ''}
+        ${d.comment ? `<p class="adm-vcom">Комментарий автора: ${esc(d.comment)}</p>` : ''}
+        <div class="mv-docs">${d.vdocs.length ? d.vdocs.map((v, i) => v.mime === 'application/pdf'
+          ? `<a class="mv-pdf" href="/api/vdocs/${v.id}" target="_blank" rel="noopener">PDF ${i + 1}<small>открыть</small></a>`
+          : `<a href="/api/vdocs/${v.id}" target="_blank" rel="noopener"><img src="/api/vdocs/${v.id}" alt="Документ ${i + 1}" loading="lazy"></a>`).join('') : '<p class="adm-state">Документов нет</p>'}</div>
+        <button class="btn mv-ok" data-ok="1">✓ Подтвердить — выдать галочку</button>
+        <p class="mv-or">или отклонить одной кнопкой:</p>
+        <div class="mv-reasons">${REASONS.map((t) => `<button class="chip" data-note="${esc(t)}">${esc(t)}</button>`).join('')}</div>
+        <div class="mv-own"><input class="field" placeholder="своя причина — увидит автор" maxlength="300"><button class="btn ghost" data-own="1">Отклонить</button></div>
+      </div>`;
+    const card = $('#admVerify').querySelector('.mv-card');
+    const decide = async (ok, note, btn) => {
+      card.querySelectorAll('button').forEach((x) => { x.disabled = true; });
       try {
-        await api(`/admin/verify/${row.dataset.id}`, { ok: b.dataset.a === 'ok', note: row.querySelector('input').value });
-        toast(b.dataset.a === 'ok' ? 'Галочка выдана, данные удалены' : 'Отклонено, данные удалены');
+        await api(`/admin/verify/${d.id}`, { ok, note });
+        toast(ok ? 'Галочка выдана ✓' : 'Отклонено, автор увидит причину');
         loadVerify();
-      } catch (err) { toast(err.message); }
-    });
+      } catch (err) { toast(err.message); card.querySelectorAll('button').forEach((x) => { x.disabled = false; }); }
+    };
+    card.querySelector('[data-ok]').onclick = () => decide(true, '');
+    card.querySelectorAll('[data-note]').forEach((b) => b.onclick = () => decide(false, b.dataset.note));
+    card.querySelector('[data-own]').onclick = () => {
+      const v = card.querySelector('.mv-own input').value.trim();
+      if (!v) { toast('Напиши причину или выбери готовую'); return; }
+      decide(false, v);
+    };
   };
   loadVerify();
   // Первая помощь: временно отправлять всех на один долг
