@@ -15,6 +15,7 @@ const { legalPage, operator, CONSENT_VERSION } = require('./legal');
 const { createPush } = require('./push');
 const { moderateReceipt, imageKind } = require('./receipt');
 const { renderDebt: renderOg } = require('./og');
+const mail = require('./mail');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
@@ -395,6 +396,14 @@ function claimGuest(userId, guestId) {
     grantFees(userId);
   });
 }
+
+db.exec(`CREATE TABLE IF NOT EXISTS password_resets ( -- ссылки «забыл пароль»: храним только хэш токена
+  token_hash TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  used_at INTEGER
+)`);
+const RESET_TTL = 60 * 60 * 1000; // ссылка живёт час
 
 // ---------- Пароли, сессии, cookie ----------
 function hashPassword(pw) {
@@ -900,6 +909,46 @@ async function api(req, res, url) {
     return send(res, 200, { ok: true });
   }
 
+  // Забыл пароль: шлём на почту одноразовую ссылку. Ответ одинаковый, есть такая почта или нет
+  if (route === 'POST /api/password/forgot') {
+    const email = cleanText(body.email, 254).toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return send(res, 400, { error: 'Проверь почту' });
+    if (!mail.enabled()) return send(res, 503, { error: `Восстановление по почте пока не работает — напиши нам${operator().email ? ` на ${operator().email}` : ''}, поможем вручную` });
+    if (limited(`forgot:${ip}`, 5, 36e5) || limited(`forgot:${email}`, 3, 36e5)) return tooMany(res);
+    const u = db.prepare('SELECT id, name FROM users WHERE email = ? AND deleted_at IS NULL').get(email);
+    if (u) {
+      const token = crypto.randomBytes(32).toString('hex');
+      db.prepare('DELETE FROM password_resets WHERE user_id = ? OR created_at < ?').run(u.id, Date.now() - 7 * 864e5);
+      db.prepare('INSERT INTO password_resets (token_hash, user_id, created_at) VALUES (?, ?, ?)').run(sha256(token), u.id, Date.now());
+      const link = `${PUBLIC_URL}/#/reset/${token}`;
+      const text = `${u.name}, привет!\n\nКто-то (надеемся, ты) попросил сменить пароль на сайте «в ноль.».\nЗадать новый пароль: ${link}\n\nСсылка работает час и только один раз. Если это был не ты — просто ничего не делай, пароль останется прежним.\n\n— в ноль.`;
+      const html = `<div style="font-family:Arial,sans-serif;font-size:16px;line-height:1.5;color:#141512;max-width:520px">
+<p>${escHtml(u.name)}, привет!</p><p>Кто-то (надеемся, ты) попросил сменить пароль на сайте «в ноль.».</p>
+<p><a href="${escHtml(link)}" style="display:inline-block;background:#1fa35b;color:#fff;text-decoration:none;padding:12px 22px;border-radius:999px;font-weight:bold">Задать новый пароль</a></p>
+<p style="color:#8e8f87;font-size:14px">Ссылка работает час и только один раз. Если это был не ты — просто ничего не делай, пароль останется прежним.</p><p>— в ноль.</p></div>`;
+      mail.send({ to: email, subject: 'Новый пароль для «в ноль.»', text, html }).catch((e) => console.error('mail', e.message));
+    }
+    return send(res, 200, { ok: true });
+  }
+
+  if (route === 'POST /api/password/reset') {
+    if (limited(`reset:${ip}`, 10, 36e5)) return tooMany(res);
+    const token = typeof body.token === 'string' && /^[a-f0-9]{64}$/.test(body.token) ? body.token : '';
+    const pw = typeof body.password === 'string' ? body.password : '';
+    const r = token && db.prepare('SELECT r.user_id, r.created_at, r.used_at FROM password_resets r JOIN users u ON u.id = r.user_id WHERE r.token_hash = ? AND u.deleted_at IS NULL').get(sha256(token));
+    if (!r || r.used_at || Date.now() - r.created_at > RESET_TTL) return send(res, 400, { error: 'Ссылка устарела или уже использована — запроси новую' });
+    if (pw.length < 8 || pw.length > 128) return send(res, 400, { error: 'Пароль — от 8 символов' });
+    tx(() => {
+      db.prepare('UPDATE users SET pass = ? WHERE id = ?').run(hashPassword(pw), r.user_id);
+      db.prepare('UPDATE password_resets SET used_at = ? WHERE token_hash = ?').run(Date.now(), sha256(token));
+      db.prepare('DELETE FROM password_resets WHERE user_id = ? AND used_at IS NULL').run(r.user_id);
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(r.user_id); // выходим везде: вдруг пароль утёк
+    });
+    startSession(req, res, r.user_id);
+    notify(`🔐 <b>Пароль сменён по ссылке из письма</b>: ${uid(r.user_id)}`);
+    return send(res, 200, { ok: true });
+  }
+
   if (route === 'POST /api/login') {
     const email = cleanText(body.email, 254).toLowerCase();
     if (limited(`login:${ip}`, 20, 9e5) || limited(`login:${email}`, 8, 9e5)) return tooMany(res);
@@ -936,7 +985,7 @@ async function api(req, res, url) {
   }
 
   if (route === 'GET /api/me') {
-    const cfg = { fee: POST_FEE, minPay: MIN_PAY, verifyPrice: VERIFY_ON ? VERIFY_PRICE : null, threadsPrice: VERIFY_ON ? THREADS_PRICE : null, publishPrice: VERIFY_ON ? PUBLISH_PRICE : null, paidPost: PAID_POST, tip: VERIFY_ON ? { min: TIP_MIN, max: TIP_MAX, email: !!TBANK.taxation } : null, goal: dayGoal() };
+    const cfg = { fee: POST_FEE, minPay: MIN_PAY, verifyPrice: VERIFY_ON ? VERIFY_PRICE : null, threadsPrice: VERIFY_ON ? THREADS_PRICE : null, publishPrice: VERIFY_ON ? PUBLISH_PRICE : null, paidPost: PAID_POST, tip: VERIFY_ON ? { min: TIP_MIN, max: TIP_MAX, email: !!TBANK.taxation } : null, mailOn: mail.enabled(), goal: dayGoal() };
     if (!user) {
       let gid = guestIdOf(req);
       if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); } // чтобы выбранный долг не менялся
@@ -1775,7 +1824,7 @@ async function api(req, res, url) {
       }
       db.prepare('UPDATE users SET name = ?, email = ?, pass = ?, deleted_at = ? WHERE id = ?')
         .run('Удалённый пользователь', `deleted-${user.id}@deleted.invalid`, hashPassword(crypto.randomUUID()), Date.now(), user.id);
-      for (const t of ['sessions', 'push_subs', 'guest_links']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
+      for (const t of ['sessions', 'push_subs', 'guest_links', 'password_resets']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
       db.prepare('DELETE FROM vdocs WHERE debt_id IN (SELECT id FROM debts WHERE user_id = ?)').run(user.id);
       db.prepare('DELETE FROM votes WHERE user_id = ?').run(user.id); // данные для проверки — личные
       return { ok: true, n: debts.length };

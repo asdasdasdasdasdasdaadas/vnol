@@ -32,14 +32,15 @@
     <button class="auth-close" id="authClose" aria-label="Закрыть">✕</button>
     <div class="auth-h" id="authTitle">Вход</div>
     <p class="auth-reason" id="authReason"></p>
-    <div class="tabs" role="tablist">
+    <div class="tabs" role="tablist" id="authTabs">
       <button type="button" data-mode="login" role="tab">Вход</button>
       <button type="button" data-mode="register" role="tab">Регистрация</button>
     </div>
     <form id="authForm" novalidate>
       <label id="nameRow">Имя<input class="field" name="name" autocomplete="given-name" maxlength="40"></label>
-      <label>Почта<input class="field" name="email" type="email" autocomplete="email" maxlength="254" required></label>
-      <label>Пароль<input class="field" name="password" type="password" minlength="8" maxlength="128" required></label>
+      <label id="emailRow">Почта<input class="field" name="email" type="email" autocomplete="email" maxlength="254" required></label>
+      <label id="passRow"><span id="passLabel">Пароль</span><input class="field" name="password" type="password" minlength="8" maxlength="128" required></label>
+      <button type="button" class="linkbtn forgot" id="forgotBtn">Забыли пароль?</button>
       <div class="checks" id="regChecks">
         <label class="check"><input type="checkbox" name="consent"><span>Даю <a href="/consent" target="_blank">согласие на обработку персональных данных</a></span></label>
         <label class="check"><input type="checkbox" name="adult"><span>Мне есть 18 лет, принимаю <a href="/offer" target="_blank">оферту</a></span></label>

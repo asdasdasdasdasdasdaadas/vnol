@@ -16,6 +16,23 @@ const store = {
   del: (k) => { try { sessionStorage.removeItem(k); } catch {} },
 };
 
+const keep = { // localStorage — переживает закрытие вкладки
+  get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+};
+
+// Плашка про cookie: только необходимые, без рекламы и аналитики. «Понятно» — больше не показываем
+(() => {
+  if (keep.get('cookieOk')) return;
+  const box = document.createElement('div');
+  box.className = 'cookie'; box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Cookie');
+  box.innerHTML = `<p>Только нужные cookie: для входа и учёта помощи. Без рекламы и аналитики. <a href="/privacy#cookie" target="_blank" rel="noopener">Подробнее</a></p>
+    <button type="button" class="btn" id="cookieOk">Понятно</button>`;
+  document.body.append(box);
+  requestAnimationFrame(() => box.classList.add('show'));
+  document.getElementById('cookieOk').onclick = () => { keep.set('cookieOk', '1'); box.classList.remove('show'); setTimeout(() => box.remove(), 300); };
+})();
+
 // Уведомление сверху: «×» прячет его навсегда (в этом браузере). Новый текст — новый ключ.
 (() => {
   const box = document.getElementById('notice'), key = 'notice:refund-2dec';
@@ -89,29 +106,40 @@ async function loadStats() {
 const dlg = $('#auth');
 let authMode = 'login', authThen = null, authCancel = null;
 
+let resetToken = '';
+// Режимы окна: login · register · forgot (прислать ссылку) · reset (новый пароль по ссылке из письма)
 function setAuthMode(mode) {
   authMode = mode;
-  const reg = mode === 'register';
-  $('#authTitle').textContent = reg ? 'Новый аккаунт' : 'С возвращением';
+  const reg = mode === 'register', forgot = mode === 'forgot', reset = mode === 'reset';
+  $('#authTitle').textContent = reg ? 'Новый аккаунт' : forgot ? 'Восстановить пароль' : reset ? 'Новый пароль' : 'С возвращением';
+  $('#authTabs').hidden = forgot || reset;
   $('#nameRow').hidden = !reg;
   $('#regChecks').hidden = !reg;
-  $('#authForm').password.autocomplete = reg ? 'new-password' : 'current-password';
-  $('#authSubmit').textContent = reg ? 'Создать аккаунт' : 'Войти';
-  // статичная строка без пользовательских данных
-  $('#authHint').innerHTML = reg ? 'Пароль — от 8 символов. Как мы храним данные — в <a href="/privacy" target="_blank">политике</a>.' : '';
+  $('#emailRow').hidden = reset;
+  $('#passRow').hidden = forgot;
+  $('#forgotBtn').hidden = mode !== 'login';
+  $('#passLabel').textContent = reset ? 'Новый пароль' : 'Пароль';
+  $('#authForm').password.autocomplete = reg || reset ? 'new-password' : 'current-password';
+  $('#authSubmit').textContent = reg ? 'Создать аккаунт' : forgot ? 'Прислать ссылку' : reset ? 'Сохранить и войти' : 'Войти';
+  // статичные строки без пользовательских данных
+  $('#authHint').innerHTML = reg ? 'Пароль — от 8 символов. Как мы храним данные — в <a href="/privacy" target="_blank">политике</a>.'
+    : forgot ? 'Пришлём на почту ссылку, по ней задашь новый пароль. <button type="button" class="linkbtn inline" id="backLogin">Вспомнил пароль</button>'
+    : reset ? 'От 8 символов. После смены выйдем из аккаунта на других устройствах.' : '';
+  const back = $('#backLogin'); if (back) back.onclick = () => setAuthMode('login');
   $('#authErr').textContent = '';
   dlg.querySelectorAll('.tabs button').forEach((b) => {
     b.classList.toggle('on', b.dataset.mode === mode);
     b.setAttribute('aria-selected', b.dataset.mode === mode);
   });
 }
+$('#forgotBtn').onclick = () => { setAuthMode('forgot'); $('#authForm').email.focus(); };
 // openAuth({ mode, reason, then, cancel }) — then вызывается после успешного входа
 function openAuth({ mode = 'login', reason = '', then = null, cancel = null } = {}) {
   authThen = then; authCancel = cancel;
   $('#authReason').textContent = reason;
   setAuthMode(mode);
   if (!dlg.open) dlg.showModal();
-  setTimeout(() => (mode === 'register' ? $('#authForm').name : $('#authForm').email).focus(), 30);
+  setTimeout(() => (mode === 'register' ? $('#authForm').name : mode === 'reset' ? $('#authForm').password : $('#authForm').email).focus(), 30);
 }
 function closeAuth(ok) {
   if (dlg.open) dlg.close();
@@ -127,6 +155,7 @@ dlg.addEventListener('click', (e) => { if (e.target === dlg) closeAuth(false); }
 $('#authForm').onsubmit = async (e) => {
   e.preventDefault();
   const f = e.target, btn = $('#authSubmit');
+  if (authMode === 'forgot' || authMode === 'reset') return passwordFlow(f, btn);
   const data = { email: f.email.value.trim(), password: f.password.value };
   if (authMode === 'register') data.name = f.name.value.trim();
   if (authMode === 'register' && data.name.length < 2) return ($('#authErr').textContent = 'Как тебя зовут?');
@@ -149,6 +178,31 @@ $('#authForm').onsubmit = async (e) => {
     if (err.status === 409) setTimeout(() => { setAuthMode('login'); $('#authErr').textContent = 'Эта почта уже зарегистрирована — введи пароль'; f.password.focus(); }, 0);
   } finally { btn.disabled = false; }
 };
+
+async function passwordFlow(f, btn) {
+  const err = $('#authErr');
+  if (authMode === 'forgot') {
+    const email = f.email.value.trim();
+    if (!email.includes('@')) return (err.textContent = 'Проверь почту');
+    btn.disabled = true;
+    try {
+      await api('/password/forgot', { email });
+      err.textContent = '';
+      $('#authHint').textContent = `Если аккаунт с почтой ${email} есть, письмо уже летит. Проверь «Спам», если не видно пару минут. Ссылка работает час.`;
+    } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+    return;
+  }
+  const password = f.password.value;
+  if (password.length < 8) return (err.textContent = 'Пароль — от 8 символов');
+  btn.disabled = true;
+  try {
+    await api('/password/reset', { token: resetToken, password });
+    resetToken = ''; f.password.value = '';
+    await loadMe();
+    toast('Пароль сменён — ты вошёл');
+    closeAuth(true);
+  } catch (e) { err.textContent = e.message; } finally { btn.disabled = false; }
+}
 
 /* ---------- Экран долга ---------- */
 // Адрес страницы: долги живут по /d/<id> (их видят поисковики), остальное — через #/
@@ -412,7 +466,7 @@ async function afterPaid({ debt, amount, earnedPost, guest, help = helpMode }) {
 
 /* ---------- Чаевые сайту после перевода: по желанию, ничего не выбрано заранее ---------- */
 function tipOffer(debt, amount) {
-  if (!tipCfg || !amount || Number(store.get('tipSkip')) > Date.now() - 7 * 864e5) return;
+  if (!tipCfg || !amount || Number(keep.get('tipSkip')) > Date.now() - 7 * 864e5) return;
   const anchor = view.querySelector('.flip');
   if (!anchor || current !== debt) return;
   const pct = Math.min(tipCfg.max, Math.max(tipCfg.min, Math.round(amount / 10)));
@@ -432,7 +486,7 @@ function tipOffer(debt, amount) {
     box.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === c));
     sum = Number(c.dataset.v); payBtn.disabled = false; payBtn.textContent = `Поддержать на ${rub(sum)} ₽`;
   });
-  box.querySelector('#tipSkip').onclick = () => { store.set('tipSkip', String(Date.now())); box.remove(); };
+  box.querySelector('#tipSkip').onclick = () => { keep.set('tipSkip', String(Date.now())); box.remove(); };
   payBtn.onclick = async () => {
     if (!sum) return;
     const mail = box.querySelector('.tip-mail');
@@ -1769,6 +1823,13 @@ async function route() {
   window.scrollTo(0, 0);
   paintStrip();
   let m;
+  { const t = h.match(/^#\/reset\/([a-f0-9]{64})$/); if (t) { // ссылка из письма: токен убираем из адресной строки и истории
+    resetToken = t[1];
+    history.replaceState(null, '', '/');
+    await randomDebt();
+    openAuth({ mode: 'reset' });
+    return;
+  } }
   if (h === '#/login' || h === '#/register') {
     history.replaceState(null, '', '/');
     await randomDebt();
