@@ -593,6 +593,18 @@ const DEBT_SELECT = `
   FROM debts d JOIN users u ON u.id = d.user_id`;
 // Показываем только долги с картой для переводов: без неё помочь нельзя. Автор и админ видят свой долг всегда.
 const OPEN = 'd.paid < d.amount AND d.hidden = 0 AND d.card IS NOT NULL';
+// Темы историй для рекомендаций «похожая история»
+const REC_TAGS = [
+  ['med', /лечен|операц|больниц|лекарств|врач|болезн|здоров|онколог|рак\b/i],
+  ['mfo', /микрозайм|мфо|\bзайм|займ/i],
+  ['bank', /кредит|ипотек|рассрочк|банк/i],
+  ['home', /жкх|коммунал|аренд|квартир|съём|съем|жиль/i],
+  ['kids', /реб[её]н|дет[еяи]|сын|доч|малыш/i],
+  ['work', /сокращ|уволи|без работ|зарплат|потерял работ/i],
+  ['court', /коллектор|пристав|суд|исполнител/i],
+  ['study', /уч[её]б|универ|институт|колледж|курс/i],
+];
+const REC_NAMES = { med: 'лечение', mfo: 'микрозаймы', bank: 'кредит', home: 'жильё', kids: 'дети', work: 'потеря работы', court: 'коллекторы и суды', study: 'учёба' };
 const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? AND used_by_debt IS NULL LIMIT 1').get(userId);
 // Если помогать некому (все чужие долги закрыты) — публикация бесплатна
 // Помочь можно только долгу, у которого автор указал карту
@@ -1272,6 +1284,28 @@ async function api(req, res, url) {
     res.writeHead(200, { 'Content-Type': ph.mime, 'Content-Length': ph.data.length, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600',
       'Content-Security-Policy': "sandbox; default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin' });
     return res.end(ph.data);
+  }
+
+  // Рекомендации на странице долга: похожая история, почти закрытый, ещё без помощи, выбор сообщества
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/recs$/))) {
+    const cur = db.prepare('SELECT id, user_id, title, story FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!cur) return send(res, 404, { error: 'Нет такого долга' });
+    const me = user ? user.id : 0;
+    const pool = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.id != ? AND d.user_id != ? AND d.user_id != ? ORDER BY d.id DESC LIMIT 300`).all(cur.id, cur.user_id, me);
+    const tags = (d) => new Set(REC_TAGS.filter(([, re]) => re.test(d.title + ' ' + d.story)).map(([t]) => t));
+    const mine = tags(cur), used = new Set(), out = [];
+    const take = (d, reason, kind) => { if (d && !used.has(d.id) && out.length < 4) { used.add(d.id); out.push({ ...d, reason, kind, card: undefined, story: d.story.slice(0, 160) }); } };
+    const g = dayGoal();
+    if (g && g.id !== cur.id) take(pool.find((d) => d.id === g.id), 'Выбор сообщества', 'goal');
+    const similar = pool.map((d) => { const t = tags(d); let n = 0; for (const x of t) if (mine.has(x)) n++; return [d, n, t]; })
+      .filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1] || (b[0].verified_at ? 1 : 0) - (a[0].verified_at ? 1 : 0) || a[0].amount - a[0].paid - (b[0].amount - b[0].paid));
+    if (similar[0]) { const t = [...similar[0][2]].find((x) => mine.has(x)); take(similar[0][0], `Похожая: ${REC_NAMES[t]}`, 'similar'); }
+    take(pool.filter((d) => d.paid > 0 && !used.has(d.id)).sort((a, b) => (a.amount - a.paid) - (b.amount - b.paid))[0], 'Осталось чуть-чуть', 'almost');
+    const fresh = pool.filter((d) => d.paid === 0 && !used.has(d.id));
+    take(fresh[crypto.randomInt(Math.max(1, fresh.length))], 'Ещё никто не помог', 'first');
+    const rest = pool.filter((d) => !used.has(d.id));
+    while (out.length < 4 && rest.length) take(rest.splice(crypto.randomInt(rest.length), 1)[0], 'Может откликнуться', 'random');
+    return send(res, 200, { recs: out });
   }
 
   // Доказательства к долгу: добавить (автор), удалить (автор или админ), посмотреть (все, кто видит долг)

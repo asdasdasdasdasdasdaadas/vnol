@@ -217,8 +217,9 @@ function renderDebt(d, path) {
       <button id="nextBtn" class="primary">Следующий долг →</button>
     </div>
     ${own ? '' : '<span class="hint"><kbd>→</kbd> следующий &nbsp; <kbd>R</kbd> случайный</span>'}
-  </div>`;
-  paintGoal(view); paintStrip();
+  </div>
+  <section class="recs" id="recs" hidden></section>`;
+  paintGoal(view); paintStrip(); loadRecs(d);
   const bar = view.querySelector('.bar i');
   bar.style.width = '0';
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
@@ -254,6 +255,26 @@ function renderDebt(d, path) {
 }
 
 // Удалить свой долг можно, пока по нему нет пополнений
+// Рекомендации под долгом: выбор сообщества, похожая история, почти закрытый, ещё без помощи
+const REC_IC = { goal: '♥', similar: '≈', almost: '◔', first: '✦', random: '↻' };
+async function loadRecs(d) {
+  let r; try { r = await api(`/debts/${d.id}/recs`); } catch { return; }
+  const box = $('#recs');
+  if (!box || current !== d || !r.recs.length) return;
+  box.innerHTML = `<div class="recs-h"><span class="section-h">Тебе может откликнуться</span><span>подобрали по истории и прогрессу</span></div>
+    <div class="recs-row">${r.recs.map((x) => {
+      const left = Math.max(0, x.amount - x.paid), pct = Math.min(100, x.paid / x.amount * 100);
+      return `<a class="rec rec-${x.kind}" href="#/d/${x.id}">
+        <span class="rec-tag"><i>${REC_IC[x.kind] || '•'}</i>${esc(x.reason)}</span>
+        <b>${esc(x.title)}</b>
+        <p>${esc(x.story)}${x.story.length >= 160 ? '…' : ''}</p>
+        <span class="rec-bar"><u data-w="${pct.toFixed(1)}"></u></span>
+        <span class="rec-foot"><span>осталось <b>${rub(left)} ₽</b></span>${x.verified_at ? `<span class="rec-v">${VERIFIED_ICON}</span>` : ''}</span>
+      </a>`;
+    }).join('')}</div>`;
+  box.hidden = false;
+  requestAnimationFrame(() => requestAnimationFrame(() => box.querySelectorAll('.rec-bar u').forEach((u) => { u.style.width = u.dataset.w + '%'; })));
+}
 // Бейдж профиля Threads: платная услуга автора — ссылка на живой профиль рядом с долгом
 const THREADS_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="3.6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.6 12v1.3a2.6 2.6 0 0 0 5.2 0V12A8.8 8.8 0 1 0 17 19.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
 const threadsBadge = (nick) => `<a class="th-badge" href="https://www.threads.com/@${encodeURIComponent(nick)}" target="_blank" rel="noopener nofollow ugc"><span class="th-ava"><i>${esc(nick[0].toUpperCase())}</i></span><span class="th-txt"><small>Автор в Threads</small><b>@${esc(nick)}</b></span><span class="th-go">Открыть<svg viewBox="0 0 20 20" width="13" height="13" aria-hidden="true"><path d="M7 13l6-6M8 7h5v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span></a>`;
