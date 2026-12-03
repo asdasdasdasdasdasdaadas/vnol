@@ -65,14 +65,22 @@ function load() {
   return (assets = { base, atlas, meta });
 }
 
-function canvas() {
-  const { base } = load(), px = Buffer.alloc(W * H * 3);
-  if (base.ch === 3) base.data.copy(px); else for (let i = 0; i < W * H; i++) for (let c = 0; c < 3; c++) px[i * 3 + c] = base.data[i * base.ch + c];
-  return px;
+// Холст: { px, w, h } — RGB-буфер. Без цвета — готовый фон превью 1200×630, с цветом — сплошная заливка
+function canvas(w = W, h = H, fill = null) {
+  const px = Buffer.alloc(w * h * 3);
+  if (fill) { for (let i = 0; i < w * h; i++) { px[i * 3] = fill[0]; px[i * 3 + 1] = fill[1]; px[i * 3 + 2] = fill[2]; } return { px, w, h }; }
+  const { base } = load();
+  if (base.ch === 3) base.data.copy(px); else for (let i = 0; i < w * h; i++) for (let c = 0; c < 3; c++) px[i * 3 + c] = base.data[i * base.ch + c];
+  return { px, w, h };
 }
 
-const blend = (px, i, col, a) => { if (a <= 0) return; if (a >= 1) { px[i] = col[0]; px[i + 1] = col[1]; px[i + 2] = col[2]; return; }
-  for (let c = 0; c < 3; c++) px[i + c] = Math.round(px[i + c] + (col[c] - px[i + c]) * a); };
+// a — покрытие 0…1; точки вне холста пропускаем
+function blend(S, x, y, col, a) {
+  if (a <= 0 || x < 0 || y < 0 || x >= S.w || y >= S.h) return;
+  const px = S.px, i = (y * S.w + x) * 3;
+  if (a >= 1) { px[i] = col[0]; px[i + 1] = col[1]; px[i + 2] = col[2]; return; }
+  for (let c = 0; c < 3; c++) px[i + c] = Math.round(px[i + c] + (col[c] - px[i + c]) * a);
+}
 
 const norm = (s) => String(s).replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ').replace(/[‘‚]/g, '’').replace(/ /g, ' ').trim();
 const glyphs = (font) => load().meta.fonts[font].glyphs;
@@ -82,39 +90,38 @@ function measure(font, s, track = 0) {
   for (const ch of s) { const q = g[ch] || g[' ']; w += q[6] + track; }
   return Math.max(0, w - track);
 }
-function text(px, font, s, x, y, col, track = 0) {
+function text(S, font, s, x, y, col, track = 0) {
   const { atlas, meta } = load(), g = meta.fonts[font].glyphs, A = atlas.data, AW = atlas.w, AC = atlas.ch;
   let pen = x;
   for (const ch of s) {
     const q = g[ch] || g[' '];
     const [gx, gy, gw, gh, ox, oy, adv] = q, bx = Math.round(pen) + ox, by = Math.round(y) + oy;
-    for (let yy = 0; yy < gh; yy++) {
-      const ty = by + yy; if (ty < 0 || ty >= H) continue;
-      for (let xx = 0; xx < gw; xx++) {
-        const tx = bx + xx; if (tx < 0 || tx >= W) continue;
-        const a = A[((gy + yy) * AW + gx + xx) * AC] / 255;
-        if (a) blend(px, (ty * W + tx) * 3, col, a);
-      }
+    for (let yy = 0; yy < gh; yy++) for (let xx = 0; xx < gw; xx++) {
+      const a = A[((gy + yy) * AW + gx + xx) * AC] / 255;
+      if (a) blend(S, bx + xx, by + yy, col, a);
     }
     pen += adv + track;
   }
   return pen;
 }
-// Полоска со скруглёнными краями и сглаживанием по краю
-function pill(px, x, y, w, h, col) {
-  if (w <= 0) return;
-  const r = h / 2;
+// Прямоугольник со скруглёнными углами радиуса r, сглаживание по краю (pill — r = h/2)
+function rrect(S, x, y, w, h, r, col) {
+  if (w <= 0 || h <= 0) return;
+  r = Math.min(r, w / 2, h / 2);
   for (let ty = Math.floor(y); ty < Math.ceil(y + h); ty++) for (let tx = Math.floor(x); tx < Math.ceil(x + w); tx++) {
-    const cx = Math.min(Math.max(tx + 0.5, x + r), x + w - r), cy = y + r;
-    const d = Math.hypot(tx + 0.5 - cx, ty + 0.5 - cy);
-    const a = Math.min(1, Math.max(0, r - d + 0.5)) * Math.min(1, Math.max(0, Math.min(tx + 1, x + w) - Math.max(tx, x)));
-    if (ty >= 0 && ty < H && tx >= 0 && tx < W) blend(px, (ty * W + tx) * 3, col, a);
+    const u = tx + 0.5, v = ty + 0.5;
+    const cx = Math.min(Math.max(u, x + r), x + w - r), cy = Math.min(Math.max(v, y + r), y + h - r);
+    const d = Math.hypot(u - cx, v - cy);
+    const a = Math.min(1, Math.max(0, r - d + 0.5) + (r === 0 ? 1 : 0))
+      * Math.min(1, Math.max(0, Math.min(tx + 1, x + w) - Math.max(tx, x))) * Math.min(1, Math.max(0, Math.min(ty + 1, y + h) - Math.max(ty, y)));
+    blend(S, tx, ty, col, a);
   }
 }
+const pill = (S, x, y, w, h, col) => rrect(S, x, y, w, h, h / 2, col);
 
 // Знак ₽ в геометрии Unbounded (в самом шрифте его нет): стойка, чаша, две перекладины; сглаживание 4×4
 function rubleSize(capH) { return { t: capH * 0.2, bw: capH * 0.66, ext: capH * 0.2 }; }
-function ruble(px, x, base, capH, col) {
+function ruble(S, x, base, capH, col) {
   const { t, bw, ext } = rubleSize(capH), top = base - capH, bh = capH * 0.62, R = bh / 2;
   const sx = x + ext, cx = sx + bw - R, cy = top + R;
   const inBowl = (u, v) => {
@@ -129,7 +136,7 @@ function ruble(px, x, base, capH, col) {
   for (let ty = Math.floor(top); ty <= Math.ceil(base); ty++) for (let tx = Math.floor(x); tx <= Math.ceil(sx + bw); tx++) {
     let n = 0;
     for (let a = 0; a < 4; a++) for (let b = 0; b < 4; b++) if (inside(tx + (a + 0.5) / 4, ty + (b + 0.5) / 4)) n++;
-    if (n && ty >= 0 && ty < H && tx >= 0 && tx < W) blend(px, (ty * W + tx) * 3, col, n / 16);
+    if (n) blend(S, tx, ty, col, n / 16);
   }
   return sx + bw;
 }
@@ -191,7 +198,34 @@ function renderDebt(d, host = 'vnol.org') {
   const n = d.helpers || 0;
   const who = n ? `${n} ${plural(n, 'человек помог', 'человека помогли', 'человек помогли')}` : 'будь первым, кто поможет';
   text(px, 'text', who, X1 - measure('text', who), y, SOFT);
-  return encodePng(W, H, px, 3);
+  return encodePng(W, H, px.px, 3);
 }
 
-module.exports = { decodePng, encodePng, renderDebt };
+// Виджет-полоска для авторов (1200×340, показывать в 600×170): логотип, адрес, название, остаток, прогресс, призыв.
+// Картинка по постоянному адресу перерисовывается после каждого пополнения
+const WW = 1200, WH = 340, WX0 = 56, WX1 = WW - 56;
+function renderWidget(d, host = 'vnol.org') {
+  const S = canvas(WW, WH, [255, 255, 255]);
+  rrect(S, 0, 0, WW, WH, 0, LINE); rrect(S, 3, 3, WW - 6, WH - 6, 0, [255, 255, 255]); // рамка
+  const left = Math.max(0, d.amount - d.paid), closed = left <= 0, pct = Math.min(100, d.paid / d.amount * 100);
+  const lg = text(S, 'logo', 'в ноль', WX0, 64, INK, -1.3);
+  text(S, 'logo', '.', lg - 1.3, 64, GREEN);
+  const url = `${host}/d/${d.id}`;
+  text(S, 'text', url, WX1 - measure('text', url), 62, MUTED);
+  const [line] = wrap('title', known('title', d.title || '') || 'Долг', WX1 - WX0, 1);
+  text(S, 'title', line, WX0, 130, INK);
+  const num = rub(left), font = 'amountS', track = -2.4;
+  const end = text(S, font, num, WX0, 222, closed ? GREEN : INK, track);
+  const rEnd = ruble(S, end - track + measure(font, ' ') * 0.75, 222, capOf(font), GREEN);
+  const label = closed ? 'закрыт в ноль' : `осталось из ${rub(d.amount)} ₽`;
+  text(S, 'text', label, rEnd + 22, 222, MUTED);
+  pill(S, WX0, 248, WX1 - WX0, 16, LINE);
+  pill(S, WX0, 248, Math.max(16, (WX1 - WX0) * pct / 100), 16, GREEN);
+  const n = d.helpers || 0;
+  text(S, 'text', `погашено ${Math.floor(pct)}%${n ? ` · ${n} ${plural(n, 'человек помог', 'человека помогли', 'человек помогли')}` : ''}`, WX0, 310, SOFT);
+  const cta = closed ? 'Спасибо всем, кто помог' : 'Помочь →';
+  text(S, 'textB', cta, WX1 - measure('textB', cta), 310, closed ? SOFT : GREEN);
+  return encodePng(WW, WH, S.px, 3);
+}
+
+module.exports = { decodePng, encodePng, renderDebt, renderWidget };

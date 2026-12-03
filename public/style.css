@@ -1037,3 +1037,23 @@ dialog.edit-dlg[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .cookie a { color: var(--green-deep); }
 .cookie .btn { flex: none; padding: 10px 18px; font-size: 14px; }
 @media (max-width: 560px) { .cookie { left: 10px; right: 10px; bottom: 10px; max-width: none; } }
+
+
+/* Своя ссылка автора: счётчик, поделиться, виджет */
+.ref-box { margin: 14px 0; padding: 16px; border-radius: 20px; background: #fff; border: 1px solid rgba(20,21,18,.08); text-align: left; }
+.ref-box:empty { display: none; }
+.ref-h b { display: block; font-size: 15px; }
+.ref-h span { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); line-height: 1.45; }
+.ref-h span b { display: inline; font-size: inherit; color: var(--ink); }
+.ref-box .au-copy { margin-top: 10px; }
+.ref-nets { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.ref-nets .chip { text-decoration: none; color: inherit; font-size: 14px; }
+.ref-more { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ref-card > span { display: block; font-size: 13px; color: var(--muted); }
+.ref-widget { margin-top: 12px; }
+.ref-widget summary { cursor: pointer; font-size: 14px; font-weight: 500; }
+.ref-widget img { display: block; width: 100%; max-width: 600px; height: auto; margin: 10px 0 8px; border-radius: 10px; }
+.ref-widget p { margin: 0 0 10px; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.ref-codes { display: flex; flex-wrap: wrap; gap: 8px; }
+.ref-codes .btn { font-size: 13px; padding: 9px 14px; }
+.ref-nets .chip { display: inline-flex; align-items: center; justify-content: center; }

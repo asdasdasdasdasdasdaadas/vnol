@@ -14,7 +14,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { legalPage, operator, CONSENT_VERSION } = require('./legal');
 const { createPush } = require('./push');
 const { moderateReceipt, imageKind } = require('./receipt');
-const { renderDebt: renderOg } = require('./og');
+const { renderDebt: renderOg, renderWidget } = require('./og');
 const mail = require('./mail');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
@@ -353,10 +353,18 @@ function settleInvoice(invId) {
   notify(`💸 <b>Пополнение +${rubTg(done.amount)} ₽</b>\nДолг №${d.id} «${tgEsc(d.title)}» (автор #${d.user_id})\nОт: ${who}\n` +
     (done.wish ? `💬 «${tgEsc(done.wish)}»\n` : '') +
     (left ? `Осталось: ${rubTg(left)} ₽ из ${rubTg(d.amount)} ₽` : '🎉 Долг закрыт в ноль!') + `\n${PUBLIC_URL}/d/${d.id}`);
-  // автору — каждое пополнение; помогавшим — когда долг закрыт
-  push.notifyUser(d.user_id, left
-    ? { title: `+${rubPush(done.amount)} ₽ на твой долг`, body: done.wish ? `«${done.wish}» · осталось ${rubPush(left)} ₽` : `«${d.title}» — осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
-    : { title: 'Твой долг в ноль! 🎉', body: `«${d.title}» закрыт полностью. Спасибо всем, кто помог`, url: `/d/${d.id}`, tag: `debt-${d.id}` });
+  // автору — каждое пополнение (по его ссылке — отдельным текстом, на финишной прямой — с просьбой поделиться);
+  // помогавшим — когда долг почти закрыт и когда закрыт
+  const before = d.paid - done.amount, near = left > 0 && before < d.amount * 0.9 && d.paid >= d.amount * 0.9;
+  push.notifyUser(d.user_id, !left
+    ? { title: 'Твой долг в ноль! 🎉', body: `«${d.title}» закрыт полностью. Спасибо всем, кто помог`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
+    : near ? { title: `Осталось меньше 10% 🔥 +${rubPush(done.amount)} ₽`, body: `До нуля ${rubPush(left)} ₽ — поделись ссылкой ещё раз, это последний рывок`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
+    : done.ref ? { title: `По твоей ссылке помогли: +${rubPush(done.amount)} ₽`, body: `Делиться работает! Осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
+    : { title: `+${rubPush(done.amount)} ₽ на твой долг`, body: done.wish ? `«${done.wish}» · осталось ${rubPush(left)} ₽` : `«${d.title}» — осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` });
+  if (near) {
+    const hs = db.prepare('SELECT DISTINCT user_id FROM payments WHERE debt_id = ? AND user_id IS NOT NULL AND user_id != ? AND user_id != ?').all(d.id, d.user_id, done.user_id || 0);
+    for (const h of hs) push.notifyUser(h.user_id, { title: 'Почти в ноль 🔥', body: `«${d.title}», которому ты помог: осталось ${rubPush(left)} ₽. Добьём?`, url: `/d/${d.id}`, tag: `closed-${d.id}` });
+  }
   if (!left) {
     indexNow(`/d/${d.id}`, `/p/${d.user_id}`);
     const helpers = db.prepare('SELECT DISTINCT user_id FROM payments WHERE debt_id = ? AND user_id IS NOT NULL AND user_id != ?').all(d.id, d.user_id);
@@ -404,6 +412,40 @@ db.exec(`CREATE TABLE IF NOT EXISTS password_resets ( -- ссылки «забы
   used_at INTEGER
 )`);
 const RESET_TTL = 60 * 60 * 1000; // ссылка живёт час
+
+// Ссылки авторов «?r=<код>»: считаем переходы (уникальные за день) и помощь от пришедших по ссылке
+db.exec(`CREATE TABLE IF NOT EXISTS ref_visits (
+  user_id INTEGER NOT NULL,   -- чья ссылка
+  debt_id INTEGER NOT NULL,   -- на какой долг вела (0 — визитка /p)
+  vh TEXT NOT NULL,           -- хэш посетителя (IP + браузер), без самих данных
+  day INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (user_id, vh, day)
+)`);
+try { db.exec('ALTER TABLE invoices ADD COLUMN ref INTEGER'); } catch {}
+try { db.exec('ALTER TABLE debts ADD COLUMN nudged_at INTEGER'); } catch {}
+const REF_SALT = crypto.randomBytes(16).toString('hex'); // хэши посетителей нельзя сопоставить между перезапусками
+const refCode = (userId) => Number(userId).toString(36);
+const refUser = (code) => typeof code === 'string' && /^[0-9a-z]{1,8}$/.test(code) ? parseInt(code, 36) : 0;
+const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|vkshare|telegram|whatsapp|curl|wget|python|headless/i;
+function trackRef(req, res, url, debtId) {
+  const uidR = refUser(url.searchParams.get('r'));
+  if (!uidR || BOT_UA.test(String(req.headers['user-agent'] || ''))) return;
+  if (!db.prepare('SELECT 1 FROM users WHERE id = ? AND deleted_at IS NULL').get(uidR)) return;
+  if (currentUser(req)?.id === uidR) return; // сам по своей ссылке — не считаем
+  const d = debtId ? db.prepare('SELECT user_id FROM debts WHERE id = ?').get(debtId) : null;
+  const vh = sha256(`${REF_SALT}|${clientIp(req)}|${req.headers['user-agent'] || ''}`).slice(0, 24);
+  db.prepare('INSERT OR IGNORE INTO ref_visits (user_id, debt_id, vh, day, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(uidR, d && d.user_id === uidR ? debtId : 0, vh, Math.floor(Date.now() / 864e5), Date.now());
+  addCookie(res, cookie('ref', refCode(uidR), 30 * 86400)); // помощь в течение 30 дней засчитаем ссылке
+}
+function refStats(userId) {
+  const now = Date.now();
+  const v = db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(created_at > ?), 0) AS week FROM ref_visits WHERE user_id = ?').get(now - 7 * 864e5, userId);
+  const h = db.prepare(`SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) AS people, COALESCE(SUM(p.amount), 0) AS sum
+    FROM payments p JOIN invoices i ON i.id = p.invoice_id JOIN debts d ON d.id = p.debt_id WHERE i.ref = 1 AND d.user_id = ?`).get(userId);
+  return { code: refCode(userId), visits: v.n, week: v.week, helpers: h.people, sum: h.sum };
+}
 
 // ---------- Пароли, сессии, cookie ----------
 function hashPassword(pw) {
@@ -812,6 +854,19 @@ function onlineCount() {
 }
 setInterval(onlineCount, 60e3).unref();
 
+// Раз в час: автору долга, которому 3 дня никто не помогал, — мягкое напоминание поделиться (не чаще раза в неделю)
+function nudgeQuiet() {
+  const now = Date.now(), q = 3 * 864e5;
+  const rows = db.prepare(`SELECT d.id, d.user_id, d.title, d.amount, d.paid FROM debts d WHERE ${OPEN} AND d.created_at < ?
+    AND (d.nudged_at IS NULL OR d.nudged_at < ?) AND NOT EXISTS (SELECT 1 FROM payments p WHERE p.debt_id = d.id AND p.created_at > ?) LIMIT 50`).all(now - q, now - 7 * 864e5, now - q);
+  for (const d of rows) {
+    db.prepare('UPDATE debts SET nudged_at = ? WHERE id = ?').run(now, d.id);
+    const st = refStats(d.user_id);
+    push.notifyUser(d.user_id, { title: 'Твоему долгу давно не помогали', body: `Поделись ссылкой ещё раз — в сторис, чатах, профиле.${st.visits ? ` По твоей ссылке уже пришли ${st.visits}` : ''}`, url: `/d/${d.id}`, tag: `nudge-${d.id}` });
+  }
+}
+setInterval(nudgeQuiet, 36e5).unref();
+
 // ---------- API ----------
 async function api(req, res, url) {
   const ip = clientIp(req);
@@ -1130,6 +1185,7 @@ async function api(req, res, url) {
     const invId = tx(() => {
       if (db.prepare('SELECT 1 FROM receipts WHERE sha = ? OR fingerprint = ? OR (op_key IS NOT NULL AND op_key = ?)').get(sha, fingerprint, opKey)) return null;
       const id = newInvoice(user, guestId, d, amount, w.wish);
+      if (refUser(parseCookies(req).ref) === d.user_id) db.prepare('UPDATE invoices SET ref = 1 WHERE id = ?').run(id);
       db.prepare('INSERT INTO receipts (debt_id, invoice_id, sha, op_key, fingerprint, amount, paid_at, created_at, status, reason, pdf, asked, mime) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
         .run(d.id, id, sha, opKey, fingerprint, sum, r.at ?? null, Date.now(), flagged ? 'flag' : 'ok', r.reason || null, pdf, asked > 0 ? asked : null, mime);
       return id;
@@ -1424,6 +1480,12 @@ async function api(req, res, url) {
   }
 
   // Отчёт о закрытии: автор закрытого долга рассказывает всем, что долг правда погашен (текст + до 4 фото)
+  // Ссылка автора: переходы и помощь от пришедших по ней
+  if (route === 'GET /api/me/refs') {
+    if (!user) return needAuth();
+    return send(res, 200, refStats(user.id));
+  }
+
   if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/done$/))) {
     if (!user) return needAuth();
     if (limited(`done:${user.id}`, 30, 36e5)) return tooMany(res);
@@ -1448,6 +1510,10 @@ async function api(req, res, url) {
     if (text.length < 10) return send(res, 400, { error: 'Напиши пару предложений: как закрыл долг и что изменилось' });
     db.prepare('UPDATE debts SET done_text = ?, done_at = ? WHERE id = ?').run(text, d.done_at || Date.now(), d.id);
     indexNow(`/d/${d.id}`);
+    if (!d.done_text) {
+      const hs = db.prepare('SELECT DISTINCT user_id FROM payments WHERE debt_id = ? AND user_id IS NOT NULL AND user_id != ?').all(d.id, d.user_id);
+      for (const h of hs) push.notifyUser(h.user_id, { title: 'Автор рассказал, как закрыл долг', body: `«${d.title}» — отчёт и спасибо тем, кто помог`, url: `/d/${d.id}`, tag: `done-${d.id}` });
+    }
     if (!d.done_text) notify(`🧾 <b>Отчёт о закрытии долга №${d.id}</b> · ${uid(user.id)}\n${PUBLIC_URL}/d/${d.id}`);
     return send(res, 200, { debt: publicDebt(d.id) });
   }
@@ -1924,6 +1990,7 @@ function renderPage(req, res, url) {
   let status = 200, head, body = '';
   const p = url.pathname.replace(/\/+$/, '') || '/';
   let m;
+  if (url.searchParams.has('r')) { const dm = p.match(/^\/d\/(\d{1,12})$/); try { trackRef(req, res, url, dm ? Number(dm[1]) : 0); } catch (e) { console.error('ref', e.message); } }
   if (p === '/' || p === '/index.html') {
     const latest = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY d.id DESC LIMIT 20`).all();
     head = seoHead({
@@ -2021,20 +2088,24 @@ function sitemap(res) {
 
 // Картинка-превью долга для соцсетей (1200×630): «осталось N ₽» и прогресс. Рисуется сервером, кэш в памяти
 const ogCache = new Map();
-function ogDebt(req, res, id) {
+// w = true — виджет-полоска для авторов (вставляют к себе картинкой, обновляется сама)
+function ogDebt(req, res, id, w = false) {
   const d = db.prepare(`${DEBT_SELECT} WHERE d.id = ? AND d.hidden = 0 AND d.card IS NOT NULL`).get(id);
   if (!d) { res.writeHead(302, { Location: '/og.png' }); return res.end(); }
-  const key = `${d.id}|${d.paid}|${d.amount}|${d.helpers}|${d.closed_early_at || ''}|${d.title}`;
+  const key = `${w ? 'w' : 'd'}${d.id}|${d.paid}|${d.amount}|${d.helpers}|${d.closed_early_at || ''}|${d.title}`;
   let png = ogCache.get(key);
   if (!png) {
-    try { png = renderOg(d, new URL(PUBLIC_URL).host); } catch (e) { console.error('og', e.message); res.writeHead(302, { Location: '/og.png' }); return res.end(); }
-    for (const k of ogCache.keys()) if (k.startsWith(d.id + '|')) ogCache.delete(k);
+    try { png = (w ? renderWidget : renderOg)(d, new URL(PUBLIC_URL).host); } catch (e) { console.error('og', e.message); res.writeHead(302, { Location: '/og.png' }); return res.end(); }
+    const pre = key.slice(0, key.indexOf('|') + 1);
+    for (const k of ogCache.keys()) if (k.startsWith(pre)) ogCache.delete(k);
     ogCache.set(key, png);
     if (ogCache.size > 300) ogCache.delete(ogCache.keys().next().value);
   }
   const etag = `"${crypto.createHash('sha1').update(key).digest('base64url').slice(0, 20)}"`;
-  if (req.headers['if-none-match'] === etag) { res.writeHead(304, { ETag: etag }); return res.end(); }
-  res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': 'public, max-age=600', ETag: etag });
+  // виджет висит на чужих страницах — кэш короткий, чтобы прогресс обновлялся
+  const cc = w ? 'public, max-age=300' : 'public, max-age=600';
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, { ETag: etag, 'Cache-Control': cc }); return res.end(); }
+  res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': cc, ETag: etag, 'Cross-Origin-Resource-Policy': 'cross-origin' });
   return res.end(req.method === 'HEAD' ? undefined : png);
 }
 
@@ -2045,8 +2116,8 @@ function serveStatic(req, res, url) {
   if (url.pathname === `/${INDEXNOW_KEY}.txt`) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(INDEXNOW_KEY); }
   if (url.pathname === '/robots.txt') return robots(res);
   if (url.pathname === '/sitemap.xml') return sitemap(res);
-  const og = url.pathname.match(/^\/og\/d\/(\d{1,12})\.png$/);
-  if (og) return ogDebt(req, res, Number(og[1]));
+  const og = url.pathname.match(/^\/og\/([dw])\/(\d{1,12})\.png$/);
+  if (og) return ogDebt(req, res, Number(og[2]), og[1] === 'w');
   let rel;
   try { rel = decodeURIComponent(url.pathname); } catch { res.writeHead(400); return res.end(); }
   const file = path.normalize(path.join(PUBLIC_DIR, rel));

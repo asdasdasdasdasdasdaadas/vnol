@@ -611,18 +611,53 @@ async function loadPayout(d) {
       </div>` : ''}
       ${verifyHtml(d)}
       ${threadsBox(d)}
-      <div class="th-box au-mini"><div><b>Твоя ссылка-визитка</b><span>Поставь в шапку Threads или Instagram — там все твои долги и отчёты.</span></div>
-        <div class="au-copy"><code>${esc(location.host)}/p/${d.user_id}</code><button class="btn ghost" type="button" id="auCopy2">Скопировать</button></div></div>
+      <div class="ref-box" id="refBox"></div>
       ${OWN_ACTIONS(d)}
       ${d.paid > 0 || d.helpers ? '<button class="linkbtn hist-open" id="histBtn" type="button">История помощи и чеки</button><div class="hist" id="hist" hidden></div>' : ''}`;
     $('#cardBtn').onclick = () => openCard(d);
     if ($('#editBtn')) $('#editBtn').onclick = () => openEdit(d);
     if ($('#closeBtn')) $('#closeBtn').onclick = () => closeEarly(d);
     wireVerify(d); wireThreads(d);
-    $('#auCopy2').onclick = async () => { const l = `https://${location.host}/p/${d.user_id}`; try { await navigator.clipboard.writeText(l); toast('Ссылка скопирована'); } catch { toast(l); } };
+    loadRefs(d);
     if ($('#histBtn')) $('#histBtn').onclick = () => toggleHistory(d);
     wireOwnActions(d, box);
   }
+}
+
+/* ---------- Своя ссылка: счётчик переходов, «поделиться», виджет ---------- */
+const copyText = async (t, msg = 'Скопировано') => { try { await navigator.clipboard.writeText(t); toast(msg); } catch { toast(t); } };
+async function loadRefs(d) {
+  const box = $('#refBox');
+  if (!box) return;
+  let r; try { r = await api('/me/refs'); } catch { return; }
+  if (!box.isConnected) return;
+  const origin = location.origin, closed = d.paid >= d.amount, left = Math.max(0, d.amount - d.paid);
+  const link = `${origin}/d/${d.id}?r=${r.code}`, card = `${origin}/p/${d.user_id}?r=${r.code}`;
+  const msg = closed ? `Мой долг закрыт в ноль — спасибо всем, кто помог! Вот как это было:` : `Помогите закрыть мой долг: «${d.title}». Осталось ${rub(left)} ₽ — можно помочь от ${minPay} ₽, перевод напрямую мне.`;
+  const enc = encodeURIComponent;
+  const nets = [
+    ['Telegram', `https://t.me/share/url?url=${enc(link)}&text=${enc(msg)}`],
+    ['ВКонтакте', `https://vk.com/share.php?url=${enc(link)}&title=${enc(msg)}`],
+    ['WhatsApp', `https://wa.me/?text=${enc(msg + ' ' + link)}`],
+    ['Threads', `https://www.threads.net/intent/post?text=${enc(msg + ' ' + link)}`],
+  ];
+  const img = `${origin}/og/w/${d.id}.png`;
+  const html = `<a href="${link}"><img src="${img}" width="600" alt="${esc(d.title)} — помочь на «в ноль.»"></a>`;
+  const bb = `[url=${link}][img]${img}[/img][/url]`;
+  const stat = r.visits ? `<b>${r.visits}</b> ${plural(r.visits, 'переход', 'перехода', 'переходов')}${r.week ? ` · ${r.week} за неделю` : ''}${r.helpers ? ` · помогли <b>${r.helpers}</b> ${plural(r.helpers, 'человек', 'человека', 'человек')} на <b>${rub(r.sum)} ₽</b>` : ''}` : 'пока никто — поделись первым';
+  box.innerHTML = `<div class="ref-h"><b>Твоя ссылка</b><span>По ней видно, сколько людей ты привёл: ${stat}</span></div>
+    <div class="au-copy"><code>${esc(link.replace(/^https?:\/\//, ''))}</code><button class="btn ghost" type="button" data-copy="link">Скопировать</button></div>
+    <div class="ref-nets">${nets.map(([n, u]) => `<a class="chip" href="${esc(u)}" target="_blank" rel="noopener">${n}</a>`).join('')}<button class="chip" type="button" data-copy="msg">Текст + ссылка</button></div>
+    <div class="ref-more">
+      <div class="ref-card"><span>Визитка со всеми твоими долгами — для шапки Threads и Instagram:</span><div class="au-copy"><code>${esc(card.replace(/^https?:\/\//, ''))}</code><button class="btn ghost" type="button" data-copy="card">Скопировать</button></div></div>
+      <details class="ref-widget"><summary>Виджет с прогрессом — для сайта, блога, форума</summary>
+        <img src="/og/w/${d.id}.png?t=${d.paid}" alt="" width="600" height="170" loading="lazy">
+        <p>Картинка сама обновляется после каждого пополнения, если вставить её по ссылке — на сайт, в блог, на форум. В Telegram и ВК она сохранится снимком на момент публикации.</p>
+        <div class="ref-codes"><button class="btn ghost" type="button" data-copy="html">Код для сайта (HTML)</button><button class="btn ghost" type="button" data-copy="bb">Код для форума</button><button class="btn ghost" type="button" data-copy="img">Ссылка на картинку</button></div>
+      </details>
+    </div>`;
+  const texts = { link, card, msg: `${msg} ${link}`, html, bb, img };
+  box.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyText(texts[b.dataset.copy], b.dataset.copy === 'link' || b.dataset.copy === 'card' ? 'Ссылка скопирована' : 'Скопировано'));
 }
 
 /* ---------- Перевод на карту автора + PDF-чек ---------- */

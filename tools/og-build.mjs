@@ -36,10 +36,11 @@ fs.writeFileSync(path.join(ROOT, 'og/base.png'), encodePng(1200, 630, rgb, 3));
 // 2) Атлас: белые глифы на чёрном; метрики пишем в DOM (первый запуск), картинку снимаем вторым запуском
 const CYR = 'АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдеёжзийклмнопрстуфхцчшщъыьэюя';
 const ASCII = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)).join('');
-const FULL = ASCII + CYR + '«»—–…№₽‘’“”„•×·−';
+const FULL = ASCII + CYR + '«»—–…№₽‘’“”„•×·−→';
 const FONTS = [
   { key: 'amount', css: '600 112px Unbounded, Inter', chars: '0123456789 ₽' },
   { key: 'amountS', css: '600 76px Unbounded, Inter', chars: '0123456789 ₽' },
+  { key: 'logo', css: '600 36px Unbounded', chars: 'в ноль.' },
   { key: 'title', css: '600 46px Inter', chars: FULL },
   { key: 'text', css: '400 30px Inter', chars: FULL },
   { key: 'textB', css: '600 30px Inter', chars: FULL },

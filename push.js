@@ -96,6 +96,7 @@ function createPush({ db, kvGet, kvSet, subject }) {
   // Не ждём отправки: уведомление не должно тормозить оплату или вывод
   function notifyUser(userId, { title, body, url = '/', tag }) {
     if (!userId) return;
+    if (process.env.PUSH_DEBUG === '1') console.error(`push-debug ${userId} ${title} | ${body}`); // для тестов
     const subs = db.prepare('SELECT * FROM push_subs WHERE user_id = ?').all(userId);
     for (const sub of subs) {
       sendOne(sub, { title, body, url, tag }).catch((e) => console.error('push:', e.message));
