@@ -2052,6 +2052,11 @@ function serveStatic(req, res, url) {
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
   if (!file.startsWith(PUBLIC_DIR + path.sep) && file !== PUBLIC_DIR) { res.writeHead(403); return res.end(); }
   const ext = path.extname(file);
+  // файлы подтверждения домена (Mail.ru, Яндекс, Google) — отдаём как есть, а не страницей сайта
+  if (/^\/(mailru-domain|yandex_|google)[\w-]*\.html$/.test(url.pathname) && fs.existsSync(file)) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+    return res.end(fs.readFileSync(file));
+  }
   if (ext === '.html' || !ext || path.basename(file).startsWith('.') || !fs.existsSync(file) || fs.statSync(file).isDirectory()) {
     return renderPage(req, res, url); // страницы сайта — с мета-тегами под каждую
   }
