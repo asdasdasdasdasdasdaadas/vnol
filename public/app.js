@@ -171,7 +171,7 @@ function goalHtml(g, link) {
     <b class="goal-h">${g.left ? `Закрыть «${esc(g.title)}» сегодня` : `«${esc(g.title)}» закрыт — спасибо!`}</b>
     <div class="goal-bar"><i data-w="${pct.toFixed(1)}"></i></div>
     <div class="goal-nums"><span>сегодня <b>+${rub(g.today)} ₽</b>${g.people ? ` · ${g.people} ${plural(g.people, 'человек', 'человека', 'человек')}` : ''}</span><span>${g.left ? `осталось <b>${rub(g.left)} ₽</b>` : 'в ноль ✓'}</span></div>
-    <p class="goal-note">Сообщество выбрало эту историю на странице «Важная помощь». Сегодня все новые помощники идут сюда.</p>
+    <p class="goal-note">Сообщество выбрало эту историю на странице «Важная помощь»${g.boosted ? '. Сегодня все новые помощники идут сюда' : ' — закрываем её вместе'}.</p>
   </${link ? 'a' : 'div'}>`;
 }
 const paintGoal = (root) => requestAnimationFrame(() => root.querySelectorAll('.goal-bar i').forEach((i) => { i.style.width = i.dataset.w + '%'; }));
@@ -981,7 +981,7 @@ async function adminView() {
       ? `<p class="adm-state"><b>Сейчас: 100% первой помощи → ${imp ? '«Важная помощь» (выбор сообщества)' : ''} ${b.id ? `<a href="#/d/${b.id}">долг №${b.id}</a>` : '— нет подходящего долга'}</b>${b.title ? ` · «${esc(b.title)}» · собрано ${rub(b.paid)} из ${rub(b.amount)} ₽` : ''}<br>до ${until} (осталось ${fmtLeft(b.until - r.now)}), потом — обычный режим${imp ? '. Закроется долг — автоматически перейдём к следующему по голосам' : ''}</p>`
       : `<p class="adm-state">Обычный режим: ${Math.round((1 - r.randomShare) * 100)}% — долг №${r.defaultId}, ${Math.round(r.randomShare * 100)}% — случайный открытый</p>`) +
       (r.goal ? `<p class="adm-state">🎯 Цель дня: сегодня +${rub(r.goal.today)} ₽ (${r.goal.todayN} ${plural(r.goal.todayN, 'перевод', 'перевода', 'переводов')}), осталось ${rub(r.goal.left)} ₽</p>` : '') +
-      `<div class="adm-imp"><button class="btn adm-imp-on" type="button" id="admImpOn">💗 ${imp ? 'Продлить' : 'Включить'} «Важную помощь» + цель дня до полуночи</button><span>всех новых — на долг, выбранный сообществом; на сайте появится «Цель дня»</span></div>` +
+      `<div class="adm-imp"><button class="btn adm-imp-on" type="button" id="admImpOn">💗 ${imp ? 'Продлить' : 'Включить'} первую помощь → «Важная помощь» до полуночи</button><span>всех новых — на долг цели дня. Сама «Цель дня» на сайте видна всегда</span></div>` +
       `<form class="adm-find" id="admEntryForm"><input class="field" name="id" inputmode="numeric" placeholder="№ долга" value="${b && !imp ? b.id : ''}" required><input class="field adm-hours" name="hours" inputmode="decimal" placeholder="часов" value="2" required><button class="btn ghost">${b && !imp ? 'Перезапустить' : 'Включить 100% на долг'}</button>${b ? '<button class="btn ghost" type="button" id="admEntryOff">Выключить</button>' : ''}</form>`;
     $('#admImpOn').onclick = async () => { try { paintEntry(await api('/admin/entry', { mode: 'important', hours: toMidnight })); toast('Включено до полуночи'); } catch (err) { toast(err.message); } };
     $('#admEntryForm').onsubmit = async (e) => {

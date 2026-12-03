@@ -604,16 +604,16 @@ function entryBoost() {
 const IMPORTANT_ORDER = '(SELECT COUNT(*) FROM votes v WHERE v.debt_id = d.id) DESC, (d.amount - MIN(d.paid, d.amount)) ASC, d.id';
 const importantTop = (extra = '', args = []) => db.prepare(`SELECT d.* FROM debts d WHERE ${IMPORTANT_OK}${extra} ORDER BY ${IMPORTANT_ORDER} LIMIT 1`).get(...args);
 const MSK = 3 * 36e5;
-// Цель дня: пока включён режим — закрыть выбранный сообществом долг; считаем, сколько собрали ему с полуночи по Москве
+// Цель дня работает всегда: закрыть долг, который сейчас наверху «Важной помощи» (выбор сообщества).
+// Считаем, сколько ему собрали с полуночи по Москве. Кнопка в админке дополнительно ведёт туда всю первую помощь.
 function dayGoal() {
-  const b = entryBoost();
-  if (!b || b.mode !== 'important') return null;
   const d = importantTop();
   if (!d) return null;
   const dayStart = Math.floor((Date.now() + MSK) / 864e5) * 864e5 - MSK;
   const t = db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum, COUNT(DISTINCT COALESCE(\'u\' || user_id, \'g\' || guest_id)) AS people FROM payments WHERE debt_id = ? AND created_at >= ?').get(d.id, dayStart);
+  const b = entryBoost();
   return { id: d.id, title: d.title, amount: d.amount, paid: Math.min(d.paid, d.amount), left: Math.max(0, d.amount - d.paid),
-    today: t.sum, todayN: t.n, people: t.people, endsAt: Math.min(b.until, dayStart + 864e5) };
+    today: t.sum, todayN: t.n, people: t.people, endsAt: dayStart + 864e5, boosted: !!(b && b.mode === 'important') };
 }
 function entryDebt(userId, gid) {
   const key = userId ? `u:${userId}` : gid ? `g:${gid}` : null;
