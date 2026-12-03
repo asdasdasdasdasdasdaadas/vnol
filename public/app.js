@@ -193,7 +193,7 @@ function renderDebt(d, path) {
       : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><b>${esc(d.author)}</b><span>долг №${d.id}</span>${own ? '' : `<button class="linkbtn report share-other" id="shareOther" title="Поделиться в Threads / Instagram" aria-label="Поделиться в Threads / Instagram"><svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Поделиться</span></button>`}${me?.admin ? `<button class="linkbtn report" id="modBtn">${d.hidden ? 'Вернуть' : 'Скрыть'}</button>` : own ? '' : '<button class="linkbtn report" id="repBtn" title="Пожаловаться на долг">Пожаловаться</button>'}</div>`}
     ${d.hidden ? `<p class="hidden-note">${d.hidden === 2 ? 'Долг скрыт по жалобам до проверки модератором.' : d.hidden === 3 ? 'Автор удалил аккаунт.' : 'Долг скрыт модератором.'} Другие его не видят${own ? ', вывод пока недоступен. Вопросы — в поддержку' : ''}.</p>` : ''}
     <div class="amount display">${closed ? '<span class="zero">0</span>' : rub(left)}<span class="cur"> ₽</span></div>
-    <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rub(d.amount)} ₽`}</div>
+    <div class="of">${closed ? (d.closed_early_at ? `закрыт досрочно · собрали ${rub(d.amount)} из ${rub(d.orig_amount)} ₽` : 'закрыт полностью') : `осталось из ${rub(d.amount)} ₽`}</div>
     <div class="bar"><i></i></div>
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
     ${d.goal && !closed ? goalHtml(d.goal) : ''}
@@ -201,6 +201,7 @@ function renderDebt(d, path) {
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
     ${proofsHtml(d, own)}
+    ${doneHtml(d, own, closed)}
     <div class="wishes" id="wishes" hidden></div>
     ${own || ownGuest || closed || !d.card ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
     ${ownGuest ? `<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы управлять долгом.</p>` : own ? '<div id="payoutBox"></div>' : closed ? '' : !d.card ? '<p class="nocard">Автор ещё не указал карту для переводов — помочь этому долгу пока нельзя.</p>' : `
@@ -234,7 +235,7 @@ function renderDebt(d, path) {
   if ($('#repBtn')) $('#repBtn').onclick = () => openReport(d);
   if ($('#shareOther')) $('#shareOther').onclick = () => openShare({ kind: 'other', debt: d });
   if ($('#modBtn')) $('#modBtn').onclick = () => moderate(d);
-  wireProofs(d, own);
+  wireProofs(d, own); wireDone(d, own);
   if ($('#verBadge')) $('#verBadge').onclick = () => toast('Модератор проверил историю, подтверждения и что карта принадлежит автору');
   if ($('#ownLogin')) $('#ownLogin').onclick = () => openAuth({ mode: 'login', then: () => renderDebt(d) });
   view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
@@ -252,6 +253,81 @@ function renderDebt(d, path) {
 }
 
 // Удалить свой долг можно, пока по нему нет пополнений
+// Отчёт о закрытии: автор рассказывает всем, что долг правда погашен
+const doneIds = (d) => String(d.done_photos || '').split(',').filter(Boolean).map(Number);
+function doneHtml(d, own, closed) {
+  if (!closed) return '';
+  const ids = doneIds(d), has = d.done_text || ids.length;
+  if (!has && !own) return '';
+  const dt = d.done_at ? new Date(d.done_at).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' }) : '';
+  return `<div class="done" id="done">
+    <div class="done-h"><span class="done-ic">✓</span><div><b>${has ? 'Отчёт автора: долг погашен' : 'Расскажи, что долг правда закрыт'}</b>
+      <span>${has ? (dt ? `опубликован ${dt}` : 'фото и пару слов от автора') : 'Отчёт увидят все, кто помогал, — это лучшее «спасибо» и доверие к следующим историям'}</span></div></div>
+    ${d.done_text ? `<p class="done-text">${esc(d.done_text)}</p>` : ''}
+    ${ids.length || own ? `<div class="proofs-row done-row">${ids.map((id) => `<a class="proof" href="/api/donephotos/${id}" target="_blank" rel="noopener"><img src="/api/donephotos/${id}" alt="Фото к отчёту" loading="lazy">${own ? `<button type="button" class="done-del" data-id="${id}" aria-label="Удалить фото">×</button>` : ''}</a>`).join('')}
+      ${own && ids.length < 4 ? `<label class="proof proof-add" title="Добавить фото: справка о закрытии, выписка, скриншот"><input type="file" id="doneIn" accept="image/*" hidden><span>+</span><small>фото</small></label>` : ''}</div>` : ''}
+    ${own ? `<form class="done-form" id="doneForm"${d.done_text ? ' hidden' : ''}><textarea class="field" name="text" maxlength="1000" rows="4" placeholder="Как закрыл долг, что изменилось, пару слов тем, кто помог">${esc(d.done_text || '')}</textarea>
+      <p class="proofs-note">Лучшее подтверждение — справка банка о закрытии, выписка с нулевым остатком или скриншот из приложения. Закрой номера договоров и чужие данные.</p>
+      <button class="btn">${d.done_text ? 'Сохранить' : 'Опубликовать отчёт'}</button></form>
+      ${d.done_text ? '<button class="linkbtn" type="button" id="doneEdit">Изменить текст</button>' : ''}` : ''}
+  </div>`;
+}
+function wireDone(d, own) {
+  if (!own || !$('#done')) return;
+  const f = $('#doneForm');
+  if (f) f.onsubmit = async (e) => {
+    e.preventDefault();
+    try { const r = await api(`/debts/${d.id}/done`, { text: f.text.value }); toast('Отчёт опубликован — спасибо!'); renderDebt(r.debt); } catch (err) { toast(err.message); }
+  };
+  if ($('#doneEdit')) $('#doneEdit').onclick = () => { f.hidden = false; $('#doneEdit').hidden = true; f.text.focus(); };
+  const inp = $('#doneIn');
+  if (inp) inp.onchange = async () => {
+    const file = inp.files[0]; inp.value = '';
+    if (!file) return;
+    const lab = inp.closest('.proof-add'); lab.classList.add('busy');
+    try { const r = await api(`/debts/${d.id}/done`, { image: await readUrl(await reencode(file)) }); toast('Фото добавлено — видно всем'); renderDebt(r.debt); }
+    catch (err) { toast(err.message); lab.classList.remove('busy'); }
+  };
+  $('#done').querySelectorAll('.done-del').forEach((b) => b.onclick = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!confirm('Удалить это фото из отчёта?')) return;
+    try { const r = await api(`/donephotos/${b.dataset.id}/delete`, {}); renderDebt(r.debt); } catch (err) { toast(err.message); }
+  });
+}
+// Досрочное закрытие: сбор останавливается на собранной сумме
+async function closeEarly(d) {
+  if (!confirm(`Закрыть долг досрочно?\n\nСбор остановится на ${rub(d.paid)} ₽ из ${rub(d.amount)} ₽ — больше переводов не будет. Отменить нельзя.\n\nПодходит, если остаток ты закрыл сам или долг списали.`)) return;
+  try { const r = await api(`/debts/${d.id}/close`, {}); await loadMe(); toast('Долг закрыт — напиши отчёт, это важно тем, кто помог'); renderDebt(r.debt); setTimeout(() => $('#done')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 300); }
+  catch (e) { toast(e.message); }
+}
+// Правка: первые 24 часа и пока нет пополнений
+const canEdit = (d) => d.paid === 0 && !d.helpers && Date.now() - d.created_at < 864e5;
+const editDlg = document.createElement('dialog');
+editDlg.className = 'dlg edit-dlg';
+document.body.append(editDlg);
+function openEdit(d) {
+  const left = Math.max(1, Math.round((d.created_at + 864e5 - Date.now()) / 36e5));
+  editDlg.innerHTML = `<form class="edit-form" id="editForm">
+    <div class="edit-top"><b>Изменить долг</b><button type="button" class="dlg-x" id="editX" aria-label="Закрыть">×</button></div>
+    <p class="edit-note">Можно ещё ~${left} ч и только пока нет пополнений.${d.verified_at ? ' <b>Галочка «Проверено» снимется</b> — данные изменятся.' : ''}</p>
+    <label>Что за долг<input class="field" name="title" maxlength="80" value="${esc(d.title)}" required></label>
+    <label>Сумма, ₽<input class="field" name="amount" inputmode="numeric" value="${d.amount}" required></label>
+    <label>История<textarea class="field" name="story" maxlength="1000" rows="7" required>${esc(d.story)}</textarea></label>
+    <p class="err" id="editErr"></p>
+    <button class="btn">Сохранить</button>
+  </form>`;
+  const f = $('#editForm');
+  $('#editX').onclick = () => editDlg.close();
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const r = await api(`/debts/${d.id}/edit`, { title: f.title.value, story: f.story.value, amount: Number(String(f.amount.value).replace(/\D/g, '')) });
+      editDlg.close(); toast('Сохранено'); renderDebt(r.debt);
+    } catch (err) { $('#editErr').textContent = err.message; }
+  };
+  editDlg.showModal();
+}
+editDlg.addEventListener('click', (e) => { if (e.target === editDlg) editDlg.close(); });
 async function deleteDebt(d) {
   if (!confirm(`Удалить долг «${d.title}»? Право выложить долг вернётся.`)) return;
   try {
@@ -389,10 +465,16 @@ async function loadPayout(d) {
         <button class="btn${d.card ? ' ghost' : ''}" id="cardBtn">${d.card ? 'Сменить карту' : 'Указать карту'}</button></div>
       </div>
       <p class="payout-note">${d.card ? `Собрано ${rub(d.paid)} ₽ — засчитаны переводы с проверенными чеками.` : 'Люди будут переводить помощь напрямую тебе и прикладывать чек — сайт проверит его сам.'}</p>
+      ${d.paid < d.amount && (canEdit(d) || d.paid > 0) ? `<div class="own-manage">
+        ${canEdit(d) ? `<button class="btn ghost" type="button" id="editBtn">✏️ Изменить долг</button><span>можно ещё ${Math.max(1, Math.round((d.created_at + 864e5 - Date.now()) / 36e5))} ч, пока нет пополнений</span>` : ''}
+        ${d.paid > 0 ? `<button class="btn ghost" type="button" id="closeBtn">🏁 Закрыть досрочно</button><span>если остаток закрыл сам или долг списали</span>` : ''}
+      </div>` : ''}
       ${verifyHtml(d)}
       ${OWN_ACTIONS(d)}
       ${d.paid > 0 || d.helpers ? '<button class="linkbtn hist-open" id="histBtn" type="button">История помощи и чеки</button><div class="hist" id="hist" hidden></div>' : ''}`;
     $('#cardBtn').onclick = () => openCard(d);
+    if ($('#editBtn')) $('#editBtn').onclick = () => openEdit(d);
+    if ($('#closeBtn')) $('#closeBtn').onclick = () => closeEarly(d);
     wireVerify(d);
     if ($('#histBtn')) $('#histBtn').onclick = () => toggleHistory(d);
     wireOwnActions(d, box);

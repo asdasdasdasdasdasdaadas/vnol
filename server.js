@@ -455,6 +455,11 @@ try { db.exec('ALTER TABLE debts ADD COLUMN verified_at INTEGER'); } catch {}   
 try { db.exec('ALTER TABLE debts ADD COLUMN verify_state TEXT'); } catch {}     // pending — оплачен и ждёт модератора · rejected — отклонён
 try { db.exec('ALTER TABLE debts ADD COLUMN verify_note TEXT'); } catch {}      // причина отказа — видит только автор
 try { db.exec('ALTER TABLE debts ADD COLUMN verify_comment TEXT'); } catch {}   // пояснение автора для модератора
+// Досрочное закрытие, отчёт о закрытии, правка в первые 24 часа
+for (const c of ['orig_amount INTEGER', 'closed_early_at INTEGER', 'done_text TEXT', 'done_at INTEGER', 'edited_at INTEGER']) { try { db.exec('ALTER TABLE debts ADD COLUMN ' + c); } catch {} }
+db.exec(`CREATE TABLE IF NOT EXISTS done_photos (id INTEGER PRIMARY KEY, debt_id INTEGER NOT NULL, mime TEXT NOT NULL, data BLOB NOT NULL, created_at INTEGER NOT NULL);
+  CREATE INDEX IF NOT EXISTS done_photos_debt ON done_photos(debt_id)`);
+const MAX_DONE_PHOTOS = 4, EDIT_WINDOW = 864e5;
 db.exec(`CREATE TABLE IF NOT EXISTS vdocs (       -- данные для проверки: видят только автор и админ, удаляются после решения
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   debt_id INTEGER NOT NULL,
@@ -574,6 +579,8 @@ const DEBT_SELECT = `
   SELECT d.id, d.title, d.story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.user_id, d.hidden, d.card,
          u.name AS author, d.verified_at, NULLIF(d.verify_state, 'rejected') AS verify_state,
          (SELECT group_concat(id) FROM (SELECT id FROM proofs WHERE debt_id = d.id ORDER BY id)) AS proofs,
+         d.orig_amount, d.closed_early_at, d.done_text, d.done_at, d.edited_at,
+         (SELECT group_concat(id) FROM (SELECT id FROM done_photos WHERE debt_id = d.id ORDER BY id)) AS done_photos,
          (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers
   FROM debts d JOIN users u ON u.id = d.user_id`;
 // Показываем только долги с картой для переводов: без неё помочь нельзя. Автор и админ видят свой долг всегда.
@@ -989,6 +996,7 @@ async function api(req, res, url) {
       db.prepare('UPDATE fees SET used_by_debt = NULL WHERE used_by_debt = ?').run(d.id);
       db.prepare('DELETE FROM reports WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM proofs WHERE debt_id = ?').run(d.id);
+      db.prepare('DELETE FROM done_photos WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM vdocs WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM invoices WHERE debt_id = ?').run(d.id);
       db.prepare('DELETE FROM debts WHERE id = ?').run(d.id);
@@ -1133,6 +1141,85 @@ async function api(req, res, url) {
       FROM debts d JOIN users u ON u.id = d.user_id WHERE ${where} ORDER BY ${ord} LIMIT ? OFFSET ?`).all(limit + 1, offset);
     const total = db.prepare(`SELECT COUNT(*) AS c FROM debts d WHERE ${where}`).get().c;
     return send(res, 200, { debts: rows.slice(0, limit), more: rows.length > limit, total, now: Date.now() });
+  }
+
+  // Правка долга: только автор, пока нет ни одного пополнения и не прошло 24 часа с публикации
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/edit$/))) {
+    if (!user) return needAuth();
+    if (limited(`edit:${user.id}`, 20, 36e5)) return tooMany(res);
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
+    if (Date.now() - d.created_at > EDIT_WINDOW) return send(res, 400, { error: 'Править можно только в первые 24 часа после публикации' });
+    if (d.paid > 0 || db.prepare('SELECT 1 FROM payments WHERE debt_id = ? LIMIT 1').get(d.id)) return send(res, 400, { error: 'По долгу уже есть пополнения — править нельзя' });
+    if (db.prepare("SELECT 1 FROM invoices WHERE debt_id = ? AND status = 'new' AND created_at > ? LIMIT 1").get(d.id, Date.now() - 6 * 36e5)) return send(res, 409, { error: 'Кто-то прямо сейчас помогает этому долгу — править нельзя' });
+    const title = cleanText(body.title, 80), story = cleanText(body.story, 1000), amount = toInt(body.amount);
+    if (title.length < 3) return send(res, 400, { error: 'Напиши, что за долг' });
+    if (story.length < 10) return send(res, 400, { error: 'Расскажи историю чуть подробнее' });
+    if (!(amount >= 100 && amount <= MAX_DEBT)) return send(res, 400, { error: 'Сумма от 100 ₽ до 10 млн ₽' });
+    if (title === d.title && story === d.story && amount === d.amount) return send(res, 200, { debt: publicDebt(d.id) });
+    // проверка администрацией подтверждала старые данные — после правки галочку снимаем
+    db.prepare('UPDATE debts SET title = ?, story = ?, amount = ?, edited_at = ?, verified_at = NULL WHERE id = ?').run(title, story, amount, Date.now(), d.id);
+    notify(`✏️ <b>Долг №${d.id} изменён</b> автором · ${uid(user.id)}\n${d.amount !== amount ? `Сумма: ${rubTg(d.amount)} → ${rubTg(amount)} ₽\n` : ''}«${tgEsc(title)}»\n${PUBLIC_URL}/d/${d.id}`);
+    return send(res, 200, { debt: publicDebt(d.id) });
+  }
+
+  // Досрочное закрытие: автор сам закрыл остаток (или долг списали) — сбор останавливается на собранной сумме
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/close$/))) {
+    if (!user) return needAuth();
+    const r = tx(() => {
+      const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+      if (!d || d.user_id !== user.id) return { s: 404, error: 'Нет такого долга' };
+      if (d.paid >= d.amount) return { s: 400, error: 'Долг уже закрыт' };
+      if (d.paid <= 0) return { s: 400, error: 'Пополнений ещё не было — такой долг можно просто удалить' };
+      db.prepare('UPDATE debts SET orig_amount = amount, amount = paid, closed_early_at = ? WHERE id = ?').run(Date.now(), d.id);
+      db.prepare('DELETE FROM votes WHERE debt_id = ?').run(d.id);
+      return { s: 200, d };
+    });
+    if (r.s !== 200) return send(res, r.s, { error: r.error });
+    notify(`🏁 <b>Долг №${r.d.id} закрыт досрочно</b> на ${rubTg(r.d.paid)} из ${rubTg(r.d.amount)} ₽ · ${uid(user.id)}\n${PUBLIC_URL}/d/${r.d.id}`);
+    return send(res, 200, { debt: publicDebt(r.d.id) });
+  }
+
+  // Отчёт о закрытии: автор закрытого долга рассказывает всем, что долг правда погашен (текст + до 4 фото)
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/done$/))) {
+    if (!user) return needAuth();
+    if (limited(`done:${user.id}`, 30, 36e5)) return tooMany(res);
+    const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(Number(m[1]));
+    if (!d || d.user_id !== user.id) return send(res, 404, { error: 'Нет такого долга' });
+    if (d.paid < d.amount) return send(res, 400, { error: 'Отчёт можно написать, когда долг закрыт' });
+    if (body.image !== undefined) {
+      const buf = typeof body.image === 'string' ? Buffer.from(body.image.replace(/^data:[^,]*,/, ''), 'base64') : null;
+      if (!buf || buf.length < 100) return send(res, 400, { error: 'Прикрепи картинку' });
+      if (buf.length > MAX_PROOF) return send(res, 400, { error: 'Картинка больше 2 МБ' });
+      const mime = imageKind(buf);
+      if (!PROOF_MIME.includes(mime)) return send(res, 400, { error: 'Нужна картинка JPG, PNG или WebP' });
+      const ok = tx(() => {
+        if (db.prepare('SELECT COUNT(*) AS c FROM done_photos WHERE debt_id = ?').get(d.id).c >= MAX_DONE_PHOTOS) return false;
+        db.prepare('INSERT INTO done_photos (debt_id, mime, data, created_at) VALUES (?, ?, ?, ?)').run(d.id, mime, buf, Date.now());
+        return true;
+      });
+      if (!ok) return send(res, 400, { error: `Не больше ${MAX_DONE_PHOTOS} фото — удали лишнее` });
+      return send(res, 200, { debt: publicDebt(d.id) });
+    }
+    const text = cleanText(body.text, 1000);
+    if (text.length < 10) return send(res, 400, { error: 'Напиши пару предложений: как закрыл долг и что изменилось' });
+    db.prepare('UPDATE debts SET done_text = ?, done_at = ? WHERE id = ?').run(text, d.done_at || Date.now(), d.id);
+    if (!d.done_text) notify(`🧾 <b>Отчёт о закрытии долга №${d.id}</b> · ${uid(user.id)}\n${PUBLIC_URL}/d/${d.id}`);
+    return send(res, 200, { debt: publicDebt(d.id) });
+  }
+  if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/donephotos\/(\d{1,12})\/delete$/))) {
+    if (!user) return needAuth();
+    const ph = db.prepare('SELECT p.id, p.debt_id, d.user_id FROM done_photos p JOIN debts d ON d.id = p.debt_id WHERE p.id = ?').get(Number(m[1]));
+    if (!ph || (ph.user_id !== user.id && !isAdmin(user))) return send(res, 404, { error: 'Не найдено' });
+    db.prepare('DELETE FROM done_photos WHERE id = ?').run(ph.id);
+    return send(res, 200, { debt: publicDebt(ph.debt_id) });
+  }
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/donephotos\/(\d{1,12})$/))) {
+    const ph = db.prepare('SELECT id, debt_id, mime, data FROM done_photos WHERE id = ?').get(Number(m[1]));
+    if (!ph || !PROOF_MIME.includes(ph.mime) || !visibleDebt(ph.debt_id, user)) return send(res, 404, { error: 'Не найдено' });
+    res.writeHead(200, { 'Content-Type': ph.mime, 'Content-Length': ph.data.length, 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=3600',
+      'Content-Security-Policy': "sandbox; default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin' });
+    return res.end(ph.data);
   }
 
   // Доказательства к долгу: добавить (автор), удалить (автор или админ), посмотреть (все, кто видит долг)
