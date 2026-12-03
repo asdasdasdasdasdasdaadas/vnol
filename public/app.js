@@ -42,7 +42,7 @@ function toast(msg) {
 }
 
 const fmtCard = (c) => String(c || '').replace(/(\d{4})(?=\d)/g, '$1 ');
-let verifyPrice = null, publishPrice = null, paidPost = false, threadsPrice = null;
+let verifyPrice = null, publishPrice = null, paidPost = false, threadsPrice = null, tipCfg = null;
 const VERIFIED_ICON = '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 1.8l2.1 1.6 2.6-.2.8 2.5 2.2 1.4-.9 2.5.9 2.5-2.2 1.4-.8 2.5-2.6-.2L10 18.2l-2.1-1.6-2.6.2-.8-2.5-2.2-1.4.9-2.5-.9-2.5 2.2-1.4.8-2.5 2.6.2z" fill="currentColor"/><path d="M6.6 10.2l2.3 2.3 4.5-4.7" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
@@ -66,7 +66,7 @@ function paintStrip() {
 setInterval(() => { if (!document.hidden) api('/me').then((r) => { goal = r.goal || null; paintStrip(); }).catch(() => {}); }, 60000);
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; threadsPrice = r.threadsPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost; goal = r.goal || null; paintStrip();
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; threadsPrice = r.threadsPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost; tipCfg = r.tip || null; goal = r.goal || null; paintStrip();
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   const listLink = `<a class="nav-stats nav-list" href="#/list" aria-label="Все долги"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="8.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="13.5" width="10" height="3" rx="1.2"/></svg><span>Все долги</span></a>`;
@@ -405,8 +405,43 @@ async function afterPaid({ debt, amount, earnedPost, guest, help = helpMode }) {
   const note = guest && earnedPost ? 'Хочешь выложить свой долг — зарегистрируйся, помощь засчитается'
     : earnedPost && !hadRight ? 'Теперь можешь выложить свой долг'
     : credit > 0 && credit < fee && (!me || !me.canPost) ? `Ещё ${rub(fee - credit)} ₽ любому долгу — и сможешь выложить свой` : '';
+  tipOffer(debt, amount);
   await showThanks({ amount, closed: debt.paid >= debt.amount, note });
   openShare({ kind: 'paid', amount, debt });
+}
+
+/* ---------- Чаевые сайту после перевода: по желанию, ничего не выбрано заранее ---------- */
+function tipOffer(debt, amount) {
+  if (!tipCfg || !amount || Number(store.get('tipSkip')) > Date.now() - 7 * 864e5) return;
+  const anchor = view.querySelector('.flip');
+  if (!anchor || current !== debt) return;
+  const pct = Math.min(tipCfg.max, Math.max(tipCfg.min, Math.round(amount / 10)));
+  const opts = [...new Set([pct, 50, 100])].filter((v) => v >= tipCfg.min && v <= tipCfg.max).sort((a, b) => a - b);
+  const box = document.createElement('div');
+  box.className = 'tip-box'; box.id = 'tipBox';
+  box.innerHTML = `<b>Поддержать сам сайт?</b>
+    <p>Переводы авторам идут напрямую, сайт с них ничего не берёт. Если хочешь — помоги оплатить сервер и модерацию. Это по желанию.</p>
+    <div class="tip-opts">${opts.map((v) => `<button type="button" class="chip" data-v="${v}">${rub(v)} ₽${v === pct ? ' · 10%' : ''}</button>`).join('')}</div>
+    ${!me && tipCfg.email ? '<input class="field tip-mail" type="email" placeholder="Почта для чека" autocomplete="email" maxlength="200" aria-label="Почта для чека">' : ''}
+    <div class="tip-act"><button type="button" class="btn" id="tipPay" disabled>Выбери сумму</button><button type="button" class="linkbtn" id="tipSkip">Не сейчас</button></div>
+    <small>Оплата картой через Т-Банк${tipCfg.email ? ", чек придёт на почту" : ""}. <a href="/offer" target="_blank" rel="noopener">Оферта, п. 5в</a></small>`;
+  anchor.before(box);
+  let sum = 0;
+  const payBtn = box.querySelector('#tipPay');
+  box.querySelectorAll('.chip').forEach((c) => c.onclick = () => {
+    box.querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === c));
+    sum = Number(c.dataset.v); payBtn.disabled = false; payBtn.textContent = `Поддержать на ${rub(sum)} ₽`;
+  });
+  box.querySelector('#tipSkip').onclick = () => { store.set('tipSkip', String(Date.now())); box.remove(); };
+  payBtn.onclick = async () => {
+    if (!sum) return;
+    const mail = box.querySelector('.tip-mail');
+    payBtn.disabled = true;
+    try {
+      const r = await api('/tip', { debtId: debt.id, amount: sum, ...(mail ? { email: mail.value.trim() } : {}) });
+      location.href = r.url;
+    } catch (e) { toast(e.message); payBtn.disabled = false; }
+  };
 }
 
 /* ---------- Пожелания на странице долга ---------- */
@@ -918,7 +953,7 @@ async function adminView() {
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
   let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
   // Статистика оплат: публикации и проверки
-  const KIND = { post: 'Публикация', verify: 'Проверка', threads: 'Бейдж Threads' };
+  const KIND = { post: 'Публикация', verify: 'Проверка', threads: 'Бейдж Threads', tip: 'Чаевые сайту' };
   const PST = { confirmed: ['оплачено', 'ok'], refunded: ['возврат', 'bad'], canceled: ['отменено', 'off'], authorized: ['резерв', 'wait'], new: ['не оплачено', 'off'] };
   api('/admin/payments').then((r) => {
     const P = r.periods;
@@ -927,7 +962,7 @@ async function adminView() {
     $('#admPay').innerHTML = `${r.on ? '' : '<p class="adm-state">Эквайринг не подключён — нет ключей Т-Банка в vnol.env</p>'}
       <div class="ap-grid">${per('today', 'За сутки')}${per('week', 'За 7 дней')}${per('month', 'За 30 дней')}${per('all', 'За всё время')}</div>
       <div class="ap-split">
-        ${['post', 'verify', 'threads'].map((k) => `<div class="ap-kind"><div><b>${KIND[k]}</b><span>${rub(r.prices[k])} ₽</span></div>
+        ${['post', 'verify', 'threads', 'tip'].map((k) => `<div class="ap-kind"><div><b>${KIND[k]}</b><span>${r.prices[k] ? `${rub(r.prices[k])} ₽` : 'по желанию'}</span></div>
           <p>${rub(P.all[k].sum)} ₽ · ${P.all[k].n} ${plural(P.all[k].n, 'оплата', 'оплаты', 'оплат')}</p>
           <i class="ap-bar"><u data-w="${P.all.sum ? P.all[k].sum / P.all.sum * 100 : 0}"></u></i></div>`).join('')}
       </div>
@@ -939,7 +974,7 @@ async function adminView() {
       </div>
       <div class="ap-chartbox">
         <div class="adm-chips" id="apTabs"><button class="chip on" data-v="day">По дням · 30 дн</button><button class="chip" data-v="hour">По часам · 48 ч</button><button class="chip" data-v="hod">Время суток · 30 дн</button></div>
-        <div class="ap-legend"><span class="ap-lp">Публикации</span><span class="ap-lv">Проверки</span><span class="ap-lt">Бейджи Threads</span></div>
+        <div class="ap-legend"><span class="ap-lp">Публикации</span><span class="ap-lv">Проверки</span><span class="ap-lt">Бейджи Threads</span><span class="ap-lg">Чаевые</span></div>
         <div class="ap-chart" id="apChart"></div>
         <div class="ap-pick" id="apPick"></div>
         <div class="ap-table" id="apTable"></div>
@@ -947,7 +982,7 @@ async function adminView() {
       <div class="ap-list">${r.recent.length ? r.recent.map((p) => `<div class="ap-row">
           <span class="ap-st ${(PST[p.status] || ['', ''])[1]}">${(PST[p.status] || [p.status])[0]}</span>
           <b>${KIND[p.kind] || esc(p.kind)}</b>${p.debt_id ? ` <a href="#/d/${p.debt_id}">№${p.debt_id}</a>` : ''}
-          <span class="ap-u">пользователь #${p.user_id}</span>
+          <span class="ap-u">${p.user_id ? `пользователь #${p.user_id}` : 'гость'}</span>
           <span class="ap-sum">${rub(p.amount)} ₽</span>
           <time>${ago(r.now - (p.paid_at || p.created_at))}</time></div>`).join('') : '<p class="adm-state">Оплат пока нет</p>'}</div>`;
     requestAnimationFrame(() => { $('#admPay').querySelectorAll('.ap-bar u').forEach((u) => { u.style.width = u.dataset.w + '%'; }); });
@@ -959,13 +994,13 @@ async function adminView() {
       hour: { list: r.byHour, tick: (d) => dt(d.t).getUTCHours() % 6 === 0 ? String(dt(d.t).getUTCHours()).padStart(2, '0') : '', label: (d) => `${dt(d.t).getUTCDate()} ${MON[dt(d.t).getUTCMonth()]}, ${String(dt(d.t).getUTCHours()).padStart(2, '0')}:00–${String((dt(d.t).getUTCHours() + 1) % 24).padStart(2, '0')}:00` },
       hod: { list: r.hourOfDay, tick: (d) => d.h % 3 === 0 ? String(d.h) : '', label: (d) => `${String(d.h).padStart(2, '0')}:00–${String((d.h + 1) % 24).padStart(2, '0')}:00, за 30 дней` },
     };
-    const pickTxt = (f, d) => `<b>${f.label(d)}</b> · ${rub(d.sum)} ₽ · ${d.n} ${plural(d.n, 'оплата', 'оплаты', 'оплат')}${d.post != null && d.n ? ` <small>(публикации ${rub(d.post)} ₽, проверки ${rub(d.verify)} ₽${d.threads ? `, бейджи ${rub(d.threads)} ₽` : ''})</small>` : ''}`;
+    const pickTxt = (f, d) => `<b>${f.label(d)}</b> · ${rub(d.sum)} ₽ · ${d.n} ${plural(d.n, 'оплата', 'оплаты', 'оплат')}${d.post != null && d.n ? ` <small>(публикации ${rub(d.post)} ₽, проверки ${rub(d.verify)} ₽${d.threads ? `, бейджи ${rub(d.threads)} ₽` : ''}${d.tip ? `, чаевые ${rub(d.tip)} ₽` : ''})</small>` : ''}`;
     const draw = (mode) => {
       const f = fmt[mode], L = f.list, max = Math.max(1, ...L.map((d) => d.sum));
       const tot = L.reduce((a, d) => ({ n: a.n + d.n, sum: a.sum + d.sum }), { n: 0, sum: 0 });
       $('#apChart').innerHTML = L.map((d, i) => {
-        const hp = d.post != null ? d.post / max * 100 : d.sum / max * 100, hv = d.verify != null ? d.verify / max * 100 : 0, ht = d.threads ? d.threads / max * 100 : 0;
-        return `<div data-i="${i}"><b class="ap-stack"><i class="ap-t" data-h="${ht}"></i><i class="ap-v" data-h="${hv}"></i><i class="ap-p" data-h="${hp}"></i></b><span>${f.tick(d, i)}</span></div>`;
+        const hp = d.post != null ? d.post / max * 100 : d.sum / max * 100, hv = d.verify != null ? d.verify / max * 100 : 0, ht = d.threads ? d.threads / max * 100 : 0, hg = d.tip ? d.tip / max * 100 : 0;
+        return `<div data-i="${i}"><b class="ap-stack"><i class="ap-g" data-h="${hg}"></i><i class="ap-t" data-h="${ht}"></i><i class="ap-v" data-h="${hv}"></i><i class="ap-p" data-h="${hp}"></i></b><span>${f.tick(d, i)}</span></div>`;
       }).join('');
       const best = L.reduce((a, d) => (d.sum > a.sum ? d : a), L[0]);
       const def = `Всего: <b>${rub(tot.sum)} ₽</b> · ${tot.n} ${plural(tot.n, 'оплата', 'оплаты', 'оплат')}${best && best.sum ? ` · пик — ${f.label(best)}, ${rub(best.sum)} ₽` : ''}`;
@@ -2022,6 +2057,8 @@ async function importantView() {
         }
         toast('Оплата обрабатывается — бейдж появится через минуту');
       })();
+    } else if (q === 'tip') {
+      setTimeout(() => toast('Спасибо, что поддержал сайт 💛'), 700);
     } else setTimeout(() => toast(q === 'ok' ? 'Оплата прошла — долг отправлен на проверку' : 'Оплата не прошла — деньги не списаны'), 700);
   }
 }

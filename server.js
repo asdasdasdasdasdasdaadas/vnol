@@ -14,6 +14,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { legalPage, operator, CONSENT_VERSION } = require('./legal');
 const { createPush } = require('./push');
 const { moderateReceipt, imageKind } = require('./receipt');
+const { renderDebt: renderOg } = require('./og');
 
 try { process.loadEnvFile(path.join(__dirname, '.env')); } catch {}
 
@@ -502,6 +503,7 @@ const VERIFY_ON = !!(TBANK.key && TBANK.password);
 const VERIFY_PRICE = Number(process.env.VERIFY_PRICE) || 99;
 // Платная публикация: вместо помощи чужому долгу можно оплатить публикацию — защита от спама и фейков
 const PUBLISH_PRICE = Number(process.env.PUBLISH_PRICE) || 189;
+const TIP_MIN = 10, TIP_MAX = 5000; // чаевые сайту: границы суммы в рублях
 const THREADS_PRICE = Number(process.env.THREADS_PRICE) || 55; // бейдж профиля Threads на странице долга
 try { db.exec('ALTER TABLE debts ADD COLUMN threads TEXT'); } catch {}       // ник в Threads (оплаченный бейдж)
 try { db.exec('ALTER TABLE promos ADD COLUMN meta TEXT'); } catch {}       // данные покупки: для бейджа — ник
@@ -832,6 +834,10 @@ async function api(req, res, url) {
           db.prepare('INSERT INTO fees (user_id, promo_id, created_at) VALUES (?, ?, ?)').run(cur.user_id, p.id, Date.now());
           return 'post';
         }
+        if (st === 'CONFIRMED' && n.Success !== false && Number(n.Amount) === cur.amount && !final && cur.kind === 'tip') {
+          db.prepare("UPDATE promos SET status = 'confirmed', paid_at = ? WHERE id = ?").run(Date.now(), p.id);
+          return 'tip';
+        }
         if (st === 'CONFIRMED' && n.Success !== false && Number(n.Amount) === cur.amount && !final && cur.kind === 'threads') {
           db.prepare("UPDATE promos SET status = 'confirmed', paid_at = ? WHERE id = ?").run(Date.now(), p.id);
           const before = db.prepare('SELECT threads FROM debts WHERE id = ?').get(cur.debt_id);
@@ -848,6 +854,7 @@ async function api(req, res, url) {
         if (['REFUNDED', 'PARTIAL_REFUNDED', 'REVERSED'].includes(st) && cur.status === 'confirmed') {
           db.prepare("UPDATE promos SET status = 'refunded' WHERE id = ?").run(p.id);
           if (cur.kind === 'threads') { db.prepare('UPDATE debts SET threads = NULL WHERE id = ?').run(cur.debt_id); return 'refund'; }
+          if (cur.kind === 'tip') return 'refund';
           if (cur.kind === 'post') db.prepare('DELETE FROM fees WHERE promo_id = ? AND used_by_debt IS NULL').run(p.id); // вернули деньги — право забираем, если не использовано
           db.prepare("UPDATE debts SET verify_state = NULL WHERE id = ? AND verify_state = 'pending'").run(cur.debt_id); // вернули, не проверив
           return 'refund';
@@ -858,9 +865,10 @@ async function api(req, res, url) {
       if (done === 'paid') notify(`🔎 <b>Оплачена проверка</b> долга №${p.debt_id} · ${p.amount / 100} ₽ · ${uid(p.user_id)}\nПроверить: ${PUBLIC_URL}/#/admin`);
       if (done === 'threads') notify(`🧵 <b>Оплачен бейдж Threads</b> к долгу №${p.debt_id} · ${p.amount / 100} ₽ · ${uid(p.user_id)}\n${PUBLIC_URL}/d/${p.debt_id}`);
       if (done === 'tdouble') notify(`⚠️ <b>Повторная оплата бейджа Threads</b> к долгу №${p.debt_id} · ${p.amount / 100} ₽ — бейдж уже был. Верни платёж ${p.payment_id || n.PaymentId} в кабинете Т-Банка`);
+      if (done === 'tip') notify(`💛 <b>Чаевые сайту</b> · ${p.amount / 100} ₽ · ${p.user_id ? uid(p.user_id) : 'гость'}${p.debt_id ? ` · после перевода в долг №${p.debt_id}` : ''}`);
       if (done === 'post') notify(`💳 <b>Оплачена публикация</b> · ${p.amount / 100} ₽ · ${uid(p.user_id)}`);
       if (done === 'double') notify(`⚠️ <b>Повторная оплата проверки</b> долга №${p.debt_id} · ${p.amount / 100} ₽ — долг уже на проверке или проверен. Верни платёж ${p.payment_id || n.PaymentId} в кабинете Т-Банка`);
-      if (done === 'refund') notify(`↩️ <b>Возврат</b> за ${p.kind === 'post' ? 'публикацию' : p.kind === 'threads' ? `бейдж Threads долга №${p.debt_id}` : `проверку долга №${p.debt_id}`}: ${p.amount / 100} ₽`);
+      if (done === 'refund') notify(`↩️ <b>Возврат</b> за ${p.kind === 'post' ? 'публикацию' : p.kind === 'tip' ? 'чаевые сайту' : p.kind === 'threads' ? `бейдж Threads долга №${p.debt_id}` : `проверку долга №${p.debt_id}`}: ${p.amount / 100} ₽`);
     }
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     return res.end('OK');
@@ -928,7 +936,7 @@ async function api(req, res, url) {
   }
 
   if (route === 'GET /api/me') {
-    const cfg = { fee: POST_FEE, minPay: MIN_PAY, verifyPrice: VERIFY_ON ? VERIFY_PRICE : null, threadsPrice: VERIFY_ON ? THREADS_PRICE : null, publishPrice: VERIFY_ON ? PUBLISH_PRICE : null, paidPost: PAID_POST, goal: dayGoal() };
+    const cfg = { fee: POST_FEE, minPay: MIN_PAY, verifyPrice: VERIFY_ON ? VERIFY_PRICE : null, threadsPrice: VERIFY_ON ? THREADS_PRICE : null, publishPrice: VERIFY_ON ? PUBLISH_PRICE : null, paidPost: PAID_POST, tip: VERIFY_ON ? { min: TIP_MIN, max: TIP_MAX, email: !!TBANK.taxation } : null, goal: dayGoal() };
     if (!user) {
       let gid = guestIdOf(req);
       if (!gid) { gid = crypto.randomBytes(16).toString('hex'); addCookie(res, cookie('gid', gid, 365 * 86400)); } // чтобы выбранный долг не менялся
@@ -1232,6 +1240,35 @@ async function api(req, res, url) {
   }
 
   // Платная публикация: оплатить право выложить долг
+  // Чаевые сайту после перевода: по желанию, сумма от 10 до 5000 ₽, оплата через эквайринг Т-Банка
+  if (route === 'POST /api/tip') {
+    if (!VERIFY_ON) return send(res, 503, { error: 'Оплата пока недоступна' });
+    if (limited(`tip:${ip}`, 10, 36e5)) return tooMany(res);
+    const rubles = toInt(body.amount);
+    if (!(rubles >= TIP_MIN && rubles <= TIP_MAX)) return send(res, 400, { error: `Сумма от ${TIP_MIN} до ${TIP_MAX} ₽` });
+    const d = db.prepare('SELECT id, hidden FROM debts WHERE id = ?').get(toInt(body.debtId));
+    const debtId = d && !d.hidden ? d.id : 0;
+    let email = user ? db.prepare('SELECT email FROM users WHERE id = ?').get(user.id)?.email : String(body.email || '').trim().toLowerCase().slice(0, 200);
+    if (!user && email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return send(res, 400, { error: 'Проверь почту для чека' });
+    if (TBANK.taxation && !email) return send(res, 400, { error: 'Укажи почту — пришлём чек' });
+    const amount = rubles * 100;
+    const orderId = `g${Date.now().toString(36)}${crypto.randomBytes(4).toString('hex')}`;
+    const desc = 'Добровольная поддержка сайта «в ноль.»';
+    const back = debtId ? `${PUBLIC_URL}/d/${debtId}` : `${PUBLIC_URL}/`;
+    const withReceipt = TBANK.taxation && email ? { Receipt: { Email: email, Taxation: TBANK.taxation,
+      Items: [{ Name: desc, Price: amount, Quantity: 1, Amount: amount, Tax: 'none', PaymentMethod: 'full_payment', PaymentObject: 'service' }] } } : {};
+    db.prepare("INSERT INTO promos (order_id, debt_id, user_id, kind, amount, created_at) VALUES (?, ?, ?, 'tip', ?, ?)").run(orderId, debtId, user ? user.id : 0, amount, Date.now());
+    const r = await tbank('Init', { Amount: amount, OrderId: orderId, Description: desc,
+      NotificationURL: `${PUBLIC_URL}/api/pay/tbank`, SuccessURL: `${back}?pay=tip`, FailURL: `${back}?pay=fail`, ...withReceipt });
+    if (!r?.Success || !r.PaymentURL) {
+      db.prepare("UPDATE promos SET status = 'canceled', bank_status = ? WHERE order_id = ?").run(String(r?.ErrorCode || 'net'), orderId);
+      if (r) console.error('tbank init', r.ErrorCode, r.Message, r.Details);
+      return send(res, 502, { error: 'Банк не ответил — попробуй ещё раз чуть позже' });
+    }
+    db.prepare('UPDATE promos SET payment_id = ? WHERE order_id = ?').run(String(r.PaymentId), orderId);
+    return send(res, 200, { url: r.PaymentURL });
+  }
+
   if (route === 'POST /api/publish/pay') {
     if (!VERIFY_ON) return send(res, 503, { error: 'Оплата пока недоступна' });
     if (!user) return needAuth();
@@ -1587,7 +1624,7 @@ async function api(req, res, url) {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
     const now = Date.now(), day = 864e5;
     const since = { today: now - day, week: now - 7 * day, month: now - 30 * day, all: 0 };
-    const kinds = ['post', 'verify', 'threads'];
+    const kinds = ['post', 'verify', 'threads', 'tip'];
     const periods = {};
     for (const [k, t] of Object.entries(since)) {
       const rows = db.prepare(`SELECT kind, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM promos WHERE status = 'confirmed' AND paid_at > ? GROUP BY kind`).all(t);
@@ -1605,7 +1642,7 @@ async function api(req, res, url) {
       const cur = Math.floor((now + msk) / unit), from = (cur - count + 1) * unit - msk;
       const rows = db.prepare("SELECT CAST((paid_at + ?) / ? AS INTEGER) AS b, kind, COUNT(*) AS n, SUM(amount) AS sum FROM promos WHERE status = 'confirmed' AND paid_at >= ? GROUP BY b, kind").all(msk, unit, from);
       return Array.from({ length: count }, (_, i) => {
-        const b = cur - count + 1 + i, o = { t: b * unit, n: 0, sum: 0, post: 0, verify: 0, threads: 0 };
+        const b = cur - count + 1 + i, o = { t: b * unit, n: 0, sum: 0, post: 0, verify: 0, threads: 0, tip: 0 };
         for (const r of rows) if (r.b === b) { o.n += r.n; o.sum += r.sum / 100; if (r.kind in o) o[r.kind] += r.sum / 100; }
         return o;
       });
@@ -1616,7 +1653,7 @@ async function api(req, res, url) {
     const recent = db.prepare(`SELECT id, kind, amount / 100 AS amount, status, bank_status, debt_id, user_id, created_at, paid_at FROM promos
       WHERE status != 'new' OR created_at > ? ORDER BY COALESCE(paid_at, created_at) DESC LIMIT 30`).all(now - day);
     return send(res, 200, { periods, refunds: { n: refunds.n, sum: refunds.sum / 100 }, funnel, unusedPosts, pendingVerify, byDay, byHour, hourOfDay, recent,
-      prices: { post: PUBLISH_PRICE, verify: VERIFY_PRICE, threads: THREADS_PRICE }, on: VERIFY_ON, paidPost: PAID_POST, now });
+      prices: { post: PUBLISH_PRICE, verify: VERIFY_PRICE, threads: THREADS_PRICE, tip: null }, on: VERIFY_ON, paidPost: PAID_POST, now });
   }
 
   // Админка: очередь оплаченных проверок
@@ -1761,7 +1798,7 @@ const clip = (t, n) => { t = String(t).replace(/\s+/g, ' ').trim(); return t.len
 
 const crumbs = (...items) => ({ '@context': 'https://schema.org', '@type': 'BreadcrumbList',
   itemListElement: [['в ноль.', '/'], ...items].map(([name, p], n) => ({ '@type': 'ListItem', position: n + 1, name, item: PUBLIC_URL + p })) });
-function seoHead({ title, description, pathName = '/', noindex = false, type = 'website', jsonld }) {
+function seoHead({ title, description, pathName = '/', noindex = false, type = 'website', jsonld, image = '/og.png' }) {
   const url = PUBLIC_URL + pathName;
   const tags = [
     `<title>${escHtml(title)}</title>`,
@@ -1774,13 +1811,13 @@ function seoHead({ title, description, pathName = '/', noindex = false, type = '
     `<meta property="og:title" content="${escHtml(title)}">`,
     `<meta property="og:description" content="${escHtml(description)}">`,
     `<meta property="og:url" content="${escHtml(url)}">`,
-    `<meta property="og:image" content="${PUBLIC_URL}/og.png">`,
+    `<meta property="og:image" content="${escHtml(PUBLIC_URL + image)}">`,
     '<meta property="og:image:width" content="1200">',
     '<meta property="og:image:height" content="630">',
     '<meta name="twitter:card" content="summary_large_image">',
     `<meta name="twitter:title" content="${escHtml(title)}">`,
     `<meta name="twitter:description" content="${escHtml(description)}">`,
-    `<meta name="twitter:image" content="${PUBLIC_URL}/og.png">`,
+    `<meta name="twitter:image" content="${escHtml(PUBLIC_URL + image)}">`,
   ];
   for (const j of [].concat(jsonld || [])) tags.push(`<script type="application/ld+json">${JSON.stringify(j).replace(/</g, '\\u003c')}</script>`);
   return tags.join('\n');
@@ -1858,6 +1895,7 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
       const title = closed ? `${d.title} — закрыт в ноль · в ноль.` : `${tp ? tp.phrase : 'Помогите закрыть долг'}: ${d.title} — осталось ${rubFmt(left)} ₽ · в ноль.`;
       const description = clip(`${closed ? 'Долг закрыт полностью.' : `Осталось ${rubFmt(left)} ₽ из ${rubFmt(d.amount)} ₽. Помочь можно от 10 ₽, напрямую автору.`} ${d.story}`, 160);
       head = seoHead({ title, description, pathName: `/d/${d.id}`, type: 'article', noindex: !!d.hidden,
+        image: d.hidden || !d.card ? '/og.png' : `/og/d/${d.id}.png?v=${d.paid}-${d.amount}-${d.helpers}`,
         jsonld: crumbs(...(tp ? [[tp.name, `/tema/${tp.slug}`]] : []), [d.title, `/d/${d.id}`]) });
       body = `<article class="debt seo-pre"><div class="amount display">${closed ? '0' : rubFmt(left)} ₽</div>
 <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rubFmt(d.amount)} ₽`}</div>
@@ -1932,6 +1970,25 @@ function sitemap(res) {
   res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
 }
 
+// Картинка-превью долга для соцсетей (1200×630): «осталось N ₽» и прогресс. Рисуется сервером, кэш в памяти
+const ogCache = new Map();
+function ogDebt(req, res, id) {
+  const d = db.prepare(`${DEBT_SELECT} WHERE d.id = ? AND d.hidden = 0 AND d.card IS NOT NULL`).get(id);
+  if (!d) { res.writeHead(302, { Location: '/og.png' }); return res.end(); }
+  const key = `${d.id}|${d.paid}|${d.amount}|${d.helpers}|${d.closed_early_at || ''}|${d.title}`;
+  let png = ogCache.get(key);
+  if (!png) {
+    try { png = renderOg(d, new URL(PUBLIC_URL).host); } catch (e) { console.error('og', e.message); res.writeHead(302, { Location: '/og.png' }); return res.end(); }
+    for (const k of ogCache.keys()) if (k.startsWith(d.id + '|')) ogCache.delete(k);
+    ogCache.set(key, png);
+    if (ogCache.size > 300) ogCache.delete(ogCache.keys().next().value);
+  }
+  const etag = `"${crypto.createHash('sha1').update(key).digest('base64url').slice(0, 20)}"`;
+  if (req.headers['if-none-match'] === etag) { res.writeHead(304, { ETag: etag }); return res.end(); }
+  res.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': png.length, 'Cache-Control': 'public, max-age=600', ETag: etag });
+  return res.end(req.method === 'HEAD' ? undefined : png);
+}
+
 // ---------- Статика ----------
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function serveStatic(req, res, url) {
@@ -1939,6 +1996,8 @@ function serveStatic(req, res, url) {
   if (url.pathname === `/${INDEXNOW_KEY}.txt`) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(INDEXNOW_KEY); }
   if (url.pathname === '/robots.txt') return robots(res);
   if (url.pathname === '/sitemap.xml') return sitemap(res);
+  const og = url.pathname.match(/^\/og\/d\/(\d{1,12})\.png$/);
+  if (og) return ogDebt(req, res, Number(og[1]));
   let rel;
   try { rel = decodeURIComponent(url.pathname); } catch { res.writeHead(400); return res.end(); }
   const file = path.normalize(path.join(PUBLIC_DIR, rel));
