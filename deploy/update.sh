@@ -10,17 +10,25 @@ BRANCH=${1:-main}
 
 [[ $EUID -eq 0 ]] || { echo "Запусти от root: sudo bash $0" >&2; exit 1; }
 
-echo "▸ Бэкап базы перед обновлением…"
 set -a; . /etc/vnol/vnol.env; set +a
-sudo -u $APP env DB_FILE="$DB_FILE" node $APP_DIR/deploy/backup.js /var/lib/vnol/backups 14 || true
 
-echo "▸ Скачиваю код ($BRANCH)…"
-TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
-git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$TMP/src"
-node --check "$TMP/src/server.js"
-rsync -a --delete --exclude .git "$TMP/src"/ $APP_DIR/
-chown -R root:root $APP_DIR && chmod -R go-w $APP_DIR
+# Шаг 1: бэкап и свежий код. Потом перезапускаем уже НОВУЮ версию этого скрипта —
+# bash читает файл по ходу выполнения, и без перезапуска доработал бы старый текст (новые шаги бы не выполнились)
+if [[ ${VNOL_SYNCED:-} != 1 ]]; then
+  echo "▸ Бэкап базы перед обновлением…"
+  sudo -u $APP env DB_FILE="$DB_FILE" node $APP_DIR/deploy/backup.js /var/lib/vnol/backups 14 || true
+
+  echo "▸ Скачиваю код ($BRANCH)…"
+  TMP=$(mktemp -d)
+  trap 'rm -rf "$TMP"' EXIT
+  git clone -q --depth 1 --branch "$BRANCH" "$REPO" "$TMP/src"
+  node --check "$TMP/src/server.js"
+  rsync -a --delete --exclude .git "$TMP/src"/ $APP_DIR/
+  chown -R root:root $APP_DIR && chmod -R go-w $APP_DIR
+  REV=$(git -C "$TMP/src" log -1 --format='%h %s')
+  rm -rf "$TMP"; trap - EXIT
+  exec env VNOL_SYNCED=1 VNOL_REV="$REV" bash "$APP_DIR/deploy/update.sh" "$@"
+fi
 
 # Caddy: старый лимит 64KB не пропускал PDF-чеки — поднимаем до 5MB (один раз, только наш Caddyfile)
 CADDYFILE=/etc/caddy/Caddyfile
@@ -83,7 +91,7 @@ echo "▸ Перезапускаю…"
 systemctl restart $APP
 sleep 2
 if curl -fsS "http://127.0.0.1:${PORT:-3000}/api/stats" >/dev/null; then
-  echo "Готово: $(git -C "$TMP/src" log -1 --format='%h %s')"
+  echo "Готово: ${VNOL_REV:-}"
 else
   journalctl -u $APP -n 30 --no-pager
   echo "Сервис не отвечает — смотри логи выше" >&2
