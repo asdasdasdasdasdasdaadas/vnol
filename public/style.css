@@ -875,10 +875,14 @@ dialog.edit-dlg[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .done-row .proof { width: 96px; height: 96px; } .done-row .proof img { width: 100%; height: 100%; object-fit: cover; }
 .imp-share { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-top: 10px; }
 /* бейдж профиля Threads */
-.th-badge { display: inline-flex; align-items: center; gap: 7px; margin: 10px auto 0; padding: 7px 14px 7px 10px; border-radius: 999px; background: #141512; color: #fff; text-decoration: none; font-size: 14px; }
-.th-badge span { font-weight: 600; }
-.th-badge small { color: rgba(255,255,255,.55); font-size: 12px; }
-.th-badge:hover { background: #2a2b27; }
+.th-badge { display: inline-flex; align-items: center; gap: 12px; margin: 14px auto 0; padding: 6px 6px 6px 6px; border-radius: 999px; background: #fff; border: 1px solid rgba(20,21,18,.08); box-shadow: 0 6px 20px -12px rgba(20,21,18,.35); color: #141512; text-decoration: none; text-align: left; transition: transform .15s, box-shadow .15s; }
+.th-badge:hover { transform: translateY(-1px); box-shadow: 0 10px 26px -12px rgba(20,21,18,.4); }
+.th-ava { flex: 0 0 auto; display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%; padding: 2px; background: linear-gradient(135deg, #ff7aa8, #4ade80); }
+.th-ava i { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 50%; background: #141512; border: 2px solid #fff; color: #fff; font: 600 15px/1 Unbounded, sans-serif; font-style: normal; }
+.th-txt { display: grid; line-height: 1.15; padding-right: 4px; }
+.th-txt small { font-size: 11px; color: var(--muted); }
+.th-txt b { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.th-go { display: inline-flex; align-items: center; gap: 4px; padding: 8px 12px; border-radius: 999px; background: #141512; color: #fff; font-size: 12.5px; font-weight: 600; }
 .th-box { margin: 14px 0; padding: 16px; border-radius: 20px; background: #fff; border: 1px solid rgba(20,21,18,.08); text-align: left; }
 .th-box b { display: flex; align-items: center; gap: 6px; font-size: 15px; }
 .th-box > div > span { display: block; margin-top: 4px; font-size: 13px; color: var(--muted); line-height: 1.45; }
