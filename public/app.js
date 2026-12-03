@@ -144,6 +144,19 @@ function currentRoute() {
 }
 
 // path — какой адрес показать: '/d/<id>' (по умолчанию) или '/' для ленты, чтобы обновление страницы давало новый случайный долг
+// Цель дня: «Важная помощь» + первая помощь ведут всех на один долг — показываем, сколько собрали сегодня
+function goalHtml(g, link) {
+  const pct = Math.min(100, g.paid / g.amount * 100), mins = Math.max(1, Math.round((g.endsAt - Date.now()) / 6e4));
+  const till = mins >= 60 ? `${Math.floor(mins / 60)} ч ${mins % 60} мин` : `${mins} мин`;
+  return `<${link ? `a href="#/d/${g.id}"` : 'div'} class="goal">
+    <div class="goal-top"><span class="goal-k"><i></i>Цель дня</span><span class="goal-t">ещё ${till}</span></div>
+    <b class="goal-h">${g.left ? `Закрыть «${esc(g.title)}» сегодня` : `«${esc(g.title)}» закрыт — спасибо!`}</b>
+    <div class="goal-bar"><i data-w="${pct.toFixed(1)}"></i></div>
+    <div class="goal-nums"><span>сегодня <b>+${rub(g.today)} ₽</b>${g.people ? ` · ${g.people} ${plural(g.people, 'человек', 'человека', 'человек')}` : ''}</span><span>${g.left ? `осталось <b>${rub(g.left)} ₽</b>` : 'в ноль ✓'}</span></div>
+    <p class="goal-note">Сообщество выбрало эту историю на странице «Важная помощь». Сегодня все новые помощники идут сюда.</p>
+  </${link ? 'a' : 'div'}>`;
+}
+const paintGoal = (root) => requestAnimationFrame(() => root.querySelectorAll('.goal-bar i').forEach((i) => { i.style.width = i.dataset.w + '%'; }));
 function renderDebt(d, path) {
   current = d;
   if (!d) {
@@ -165,6 +178,7 @@ function renderDebt(d, path) {
     <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rub(d.amount)} ₽`}</div>
     <div class="bar"><i></i></div>
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
+    ${d.goal && !closed ? goalHtml(d.goal) : ''}
     ${d.verified_at ? `<button type="button" class="verified" id="verBadge">${VERIFIED_ICON}Проверено администрацией</button>` : ''}
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
@@ -184,6 +198,7 @@ function renderDebt(d, path) {
     </div>
     ${own ? '' : '<span class="hint"><kbd>→</kbd> следующий &nbsp; <kbd>R</kbd> случайный</span>'}
   </div>`;
+  paintGoal(view);
   const bar = view.querySelector('.bar i');
   bar.style.width = '0';
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
@@ -859,10 +874,16 @@ async function adminView() {
   const fmtLeft = (ms) => { const m = Math.max(1, Math.round(ms / 6e4)); return m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60} мин` : `${m} мин`; };
   const paintEntry = (r) => {
     const b = r.boost;
+    const imp = b && b.mode === 'important';
+    const until = b ? new Date(b.until).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
+    const mskNow = new Date(r.now + 3 * 36e5), toMidnight = Math.max(0.5, Math.round((24 - mskNow.getUTCHours() - mskNow.getUTCMinutes() / 60) * 2) / 2);
     $('#admEntry').innerHTML = (b
-      ? `<p class="adm-state"><b>Сейчас: 100% первой помощи → <a href="#/d/${b.id}">долг №${b.id}</a></b>${b.title ? ` · «${esc(b.title)}» · собрано ${rub(b.paid)} из ${rub(b.amount)} ₽` : ''}<br>до ${new Date(b.until).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })} (осталось ${fmtLeft(b.until - r.now)}), потом — обычный режим</p>`
+      ? `<p class="adm-state"><b>Сейчас: 100% первой помощи → ${imp ? '«Важная помощь» (выбор сообщества)' : ''} ${b.id ? `<a href="#/d/${b.id}">долг №${b.id}</a>` : '— нет подходящего долга'}</b>${b.title ? ` · «${esc(b.title)}» · собрано ${rub(b.paid)} из ${rub(b.amount)} ₽` : ''}<br>до ${until} (осталось ${fmtLeft(b.until - r.now)}), потом — обычный режим${imp ? '. Закроется долг — автоматически перейдём к следующему по голосам' : ''}</p>`
       : `<p class="adm-state">Обычный режим: ${Math.round((1 - r.randomShare) * 100)}% — долг №${r.defaultId}, ${Math.round(r.randomShare * 100)}% — случайный открытый</p>`) +
-      `<form class="adm-find" id="admEntryForm"><input class="field" name="id" inputmode="numeric" placeholder="№ долга" value="${b ? b.id : ''}" required><input class="field adm-hours" name="hours" inputmode="decimal" placeholder="часов" value="2" required><button class="btn">${b ? 'Перезапустить' : 'Включить 100%'}</button>${b ? '<button class="btn ghost" type="button" id="admEntryOff">Выключить</button>' : ''}</form>`;
+      (r.goal ? `<p class="adm-state">🎯 Цель дня: сегодня +${rub(r.goal.today)} ₽ (${r.goal.todayN} ${plural(r.goal.todayN, 'перевод', 'перевода', 'переводов')}), осталось ${rub(r.goal.left)} ₽</p>` : '') +
+      `<div class="adm-imp"><button class="btn adm-imp-on" type="button" id="admImpOn">💗 ${imp ? 'Продлить' : 'Включить'} «Важную помощь» + цель дня до полуночи</button><span>всех новых — на долг, выбранный сообществом; на сайте появится «Цель дня»</span></div>` +
+      `<form class="adm-find" id="admEntryForm"><input class="field" name="id" inputmode="numeric" placeholder="№ долга" value="${b && !imp ? b.id : ''}" required><input class="field adm-hours" name="hours" inputmode="decimal" placeholder="часов" value="2" required><button class="btn ghost">${b && !imp ? 'Перезапустить' : 'Включить 100% на долг'}</button>${b ? '<button class="btn ghost" type="button" id="admEntryOff">Выключить</button>' : ''}</form>`;
+    $('#admImpOn').onclick = async () => { try { paintEntry(await api('/admin/entry', { mode: 'important', hours: toMidnight })); toast('Включено до полуночи'); } catch (err) { toast(err.message); } };
     $('#admEntryForm').onsubmit = async (e) => {
       e.preventDefault();
       try { paintEntry(await api('/admin/entry', { id: Number(e.target.id.value), hours: Number(String(e.target.hours.value).replace(',', '.')) })); toast('Включено'); } catch (err) { toast(err.message); }
@@ -1567,12 +1588,14 @@ async function importantView() {
   const voteBtn = (d, big) => me && me.id === d.user_id ? '' : `<button class="imp-vote${r.mine === d.id ? ' on' : ''}${big ? ' big' : ''}" data-id="${d.id}" type="button" aria-pressed="${r.mine === d.id}">
       <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17s-6.5-3.8-6.5-8.6A3.7 3.7 0 0 1 10 6.3a3.7 3.7 0 0 1 6.5 2.1C16.5 13.2 10 17 10 17z"/></svg>
       <span>${r.mine === d.id ? 'Мой выбор' : 'Выбрать'}</span><b>${d.votes}</b></button>`;
+  setTimeout(() => paintGoal(view), 0);
   view.innerHTML = `<div class="imp">
     <div class="imp-hero">
       <span class="imp-kicker"><i></i>Важная помощь</span>
       <h1 class="display">Закрываем <em>вместе</em> одну историю</h1>
       <p class="lead">Из проверенных долгов сообщество выбирает самую трудную ситуацию — и все вместе закрываем её в ноль. Потом — следующую.</p>
     </div>
+    ${r.goal ? goalHtml(r.goal, true) : ''}
     ${f ? `<a class="imp-feat" href="#/d/${f.id}">
       <div class="imp-feat-top"><span class="imp-badge">${f.votes ? `Выбор сообщества · ${f.votes} ${plural(f.votes, 'голос', 'голоса', 'голосов')}` : 'Осталось меньше всего'}</span><span class="verified-ic" title="Проверено администрацией">${VERIFIED_ICON}</span></div>
       <h2>${esc(f.title)}</h2>

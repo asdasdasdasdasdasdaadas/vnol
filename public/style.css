@@ -814,3 +814,19 @@ nav .nav-imp svg { fill: #e0457b; opacity: 1; }
 .mv-reasons { display: flex; flex-wrap: wrap; gap: 6px; }
 .mv-own { display: flex; gap: 6px; margin-top: 8px; }
 .mv-own .field { flex: 1; }
+/* цель дня */
+.goal { display: block; margin: 16px 0 4px; padding: 16px 18px; border-radius: 20px; color: #fff; text-decoration: none;
+  background: radial-gradient(420px 220px at 100% 0, rgba(255,122,168,.35), transparent 70%), #141512; }
+.goal-top { display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+.goal-k { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(255,122,168,.18); color: #ffb3cd; font-weight: 600; }
+.goal-k i { width: 7px; height: 7px; border-radius: 50%; background: #ff7aa8; animation: goalPulse 1.6s ease-in-out infinite; }
+@keyframes goalPulse { 50% { opacity: .3; } }
+.goal-t { color: rgba(255,255,255,.6); }
+.goal-h { display: block; margin-top: 10px; font: 500 18px/1.25 Unbounded, sans-serif; letter-spacing: -.02em; }
+.goal-bar { height: 8px; margin-top: 12px; border-radius: 8px; background: rgba(255,255,255,.12); overflow: hidden; }
+.goal-bar i { display: block; height: 100%; width: 0; border-radius: 8px; background: linear-gradient(90deg, #ff7aa8, #4ade80); transition: width .8s ease; }
+.goal-nums { display: flex; justify-content: space-between; gap: 10px; margin-top: 8px; font-size: 13px; color: rgba(255,255,255,.7); }
+.goal-nums b { color: #fff; }
+.goal-note { margin: 8px 0 0; font-size: 12px; color: rgba(255,255,255,.5); }
+.adm-imp { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 10px 0; }
+.adm-imp span { font-size: 12px; color: var(--muted); }

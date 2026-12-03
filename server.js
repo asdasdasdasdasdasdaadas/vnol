@@ -593,13 +593,30 @@ const ENTRY_OK = `paid < amount AND hidden = 0${PAYABLE} AND user_id != ? AND us
 function entryBoost() {
   try { const b = JSON.parse(kvGet('entry_boost') || 'null'); return b && b.until > Date.now() ? b : null; } catch { return null; }
 }
+// Режим «Важная помощь»: первая помощь идёт долгу, который выбрало сообщество (наверху страницы /important)
+const IMPORTANT_ORDER = '(SELECT COUNT(*) FROM votes v WHERE v.debt_id = d.id) DESC, (d.amount - MIN(d.paid, d.amount)) ASC, d.id';
+const importantTop = (extra = '', args = []) => db.prepare(`SELECT d.* FROM debts d WHERE ${IMPORTANT_OK}${extra} ORDER BY ${IMPORTANT_ORDER} LIMIT 1`).get(...args);
+const MSK = 3 * 36e5;
+// Цель дня: пока включён режим — закрыть выбранный сообществом долг; считаем, сколько собрали ему с полуночи по Москве
+function dayGoal() {
+  const b = entryBoost();
+  if (!b || b.mode !== 'important') return null;
+  const d = importantTop();
+  if (!d) return null;
+  const dayStart = Math.floor((Date.now() + MSK) / 864e5) * 864e5 - MSK;
+  const t = db.prepare('SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum, COUNT(DISTINCT COALESCE(\'u\' || user_id, \'g\' || guest_id)) AS people FROM payments WHERE debt_id = ? AND created_at >= ?').get(d.id, dayStart);
+  return { id: d.id, title: d.title, amount: d.amount, paid: Math.min(d.paid, d.amount), left: Math.max(0, d.amount - d.paid),
+    today: t.sum, todayN: t.n, people: t.people, endsAt: Math.min(b.until, dayStart + 864e5) };
+}
 function entryDebt(userId, gid) {
   const key = userId ? `u:${userId}` : gid ? `g:${gid}` : null;
   const args = [userId || 0, gid || ''];
   const okDebt = (id) => db.prepare(`SELECT * FROM debts WHERE id = ? AND ${ENTRY_OK}`).get(id, ...args);
   const pick = key && db.prepare('SELECT debt_id FROM entry_picks WHERE k = ?').get(key);
   const boost = entryBoost();
-  const boosted = boost && okDebt(boost.id);
+  const boosted = boost && (boost.mode === 'important'
+    ? importantTop(` AND d.user_id != ? AND d.user_id NOT IN (SELECT user_id FROM guest_links WHERE gid = ?)`, args)
+    : okDebt(boost.id));
   if (boosted) {
     if (key && (!pick || pick.debt_id !== boosted.id)) db.prepare('INSERT INTO entry_picks (k, debt_id, created_at) VALUES (?, ?, ?) ON CONFLICT(k) DO UPDATE SET debt_id = excluded.debt_id, created_at = excluded.created_at').run(key, boosted.id, Date.now());
     return boosted;
@@ -871,6 +888,7 @@ async function api(req, res, url) {
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})$/))) {
     const d = visibleDebt(Number(m[1]), user);
     if (d && user && d.user_id === user.id) Object.assign(d, db.prepare('SELECT verify_state, verify_note FROM debts WHERE id = ?').get(d.id), { vdocs: vdocIds(d.id) }); // отказ видит только автор
+    if (d) { const g = dayGoal(); if (g && g.id === d.id) d.goal = g; }
     return d ? send(res, 200, { debt: d }) : send(res, 404, { error: 'Нет такого долга' });
   }
 
@@ -1087,7 +1105,7 @@ async function api(req, res, url) {
     const mine = user ? db.prepare('SELECT debt_id FROM votes WHERE user_id = ?').get(user.id)?.debt_id || null : null;
     const closed = db.prepare(`SELECT d.id, d.title, d.amount FROM debts d WHERE d.verified_at IS NOT NULL AND d.paid >= d.amount AND d.hidden = 0
       AND EXISTS (SELECT 1 FROM votes v WHERE v.debt_id = d.id) ORDER BY d.id DESC LIMIT 5`).all();
-    return send(res, 200, { featured: rows[0] || null, candidates: rows, voters, mine, closed, now: Date.now() });
+    return send(res, 200, { featured: rows[0] || null, candidates: rows, voters, mine, closed, goal: dayGoal(), now: Date.now() });
   }
   if (req.method === 'POST' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/vote$/))) {
     if (!user) return needAuth();
@@ -1353,7 +1371,13 @@ async function api(req, res, url) {
     if (req.method === 'POST') {
       const hours = Number(body.hours);
       if (!hours) kvSet('entry_boost', 'null');
-      else {
+      else if (body.mode === 'important') {
+        if (!(hours > 0 && hours <= 72)) return send(res, 400, { error: 'Часов — от 0,5 до 72' });
+        const top = importantTop();
+        if (!top) return send(res, 400, { error: 'Нет открытых проверенных долгов — нечего выбирать' });
+        kvSet('entry_boost', JSON.stringify({ mode: 'important', until: Date.now() + Math.round(hours * 36e5), by: user.id }));
+        notify(`💗 <b>Первая помощь → «Важная помощь»</b> на ${hours} ч (сейчас долг №${top.id}) · админ ${uid(user.id)}\n${PUBLIC_URL}/important`);
+      } else {
         const id = toInt(body.id);
         if (!(hours > 0 && hours <= 72)) return send(res, 400, { error: 'Часов — от 0,5 до 72' });
         const d = db.prepare('SELECT * FROM debts WHERE id = ?').get(id);
@@ -1363,8 +1387,9 @@ async function api(req, res, url) {
       }
     }
     const b = entryBoost();
-    const bd = b && db.prepare('SELECT id, title, amount, MIN(paid, amount) AS paid FROM debts WHERE id = ?').get(b.id);
-    return send(res, 200, { boost: b ? { ...b, title: bd?.title, amount: bd?.amount, paid: bd?.paid } : null, defaultId: ENTRY_DEBT_ID, randomShare: ENTRY_RANDOM_SHARE, now: Date.now() });
+    const bid = b && (b.mode === 'important' ? importantTop()?.id : b.id);
+    const bd = bid && db.prepare('SELECT id, title, amount, MIN(paid, amount) AS paid FROM debts WHERE id = ?').get(bid);
+    return send(res, 200, { boost: b ? { ...b, id: bid || null, title: bd?.title, amount: bd?.amount, paid: bd?.paid } : null, goal: dayGoal(), defaultId: ENTRY_DEBT_ID, randomShare: ENTRY_RANDOM_SHARE, now: Date.now() });
   }
 
   if (route === 'POST /api/admin/user' || route === 'POST /api/admin/grant' || route === 'POST /api/admin/balance') {
