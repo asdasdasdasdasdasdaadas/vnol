@@ -356,6 +356,7 @@ function settleInvoice(invId) {
     ? { title: `+${rubPush(done.amount)} ₽ на твой долг`, body: done.wish ? `«${done.wish}» · осталось ${rubPush(left)} ₽` : `«${d.title}» — осталось ${rubPush(left)} ₽ из ${rubPush(d.amount)} ₽`, url: `/d/${d.id}`, tag: `debt-${d.id}` }
     : { title: 'Твой долг в ноль! 🎉', body: `«${d.title}» закрыт полностью. Спасибо всем, кто помог`, url: `/d/${d.id}`, tag: `debt-${d.id}` });
   if (!left) {
+    indexNow(`/d/${d.id}`, `/p/${d.user_id}`);
     const helpers = db.prepare('SELECT DISTINCT user_id FROM payments WHERE debt_id = ? AND user_id IS NOT NULL AND user_id != ?').all(d.id, d.user_id);
     for (const h of helpers) push.notifyUser(h.user_id, { title: 'Долг закрыт в ноль 🎉', body: `«${d.title}» — ты помог его закрыть`, url: `/d/${d.id}`, tag: `closed-${d.id}` });
   }
@@ -605,6 +606,95 @@ const REC_TAGS = [
   ['study', /уч[её]б|универ|институт|колледж|курс/i],
 ];
 const REC_NAMES = { med: 'лечение', mfo: 'микрозаймы', bank: 'кредит', home: 'жильё', kids: 'дети', work: 'потеря работы', court: 'коллекторы и суды', study: 'учёба' };
+// Тематические страницы /tema/<slug> — под поисковые запросы, с живыми долгами этой темы
+const TOPICS = [
+  { slug: 'mikrozaymy', tag: 'mfo', name: 'Микрозаймы', phrase: 'Помогите закрыть микрозайм',
+    h1: 'Помощь с микрозаймами', title: 'Помощь с микрозаймами — закрыть займ в МФО вместе · в ноль.',
+    desc: 'Люди, которые попали в долговую яму с микрозаймами, и те, кто помогает им закрыть долг. Переводы напрямую, от 10 ₽, без процентов.',
+    intro: ['Микрозайм «до зарплаты» легко взять и тяжело отдать: проценты начисляются каждый день, а новый займ часто берут, чтобы закрыть старый.',
+      'По закону ставка по потребительскому микрозайму не может быть выше 0,8% в день, а вся переплата — больше 130% от суммы займа. Если МФО насчитала больше — это повод написать претензию и жалобу в Банк России.'],
+    tips: ['Не берите новый займ, чтобы закрыть старый — долг только растёт.', 'Попросите МФО о реструктуризации или рассрочке письменно.', 'Сверьте переплату с лимитом 130% и требуйте пересчёт, если она больше.'] },
+  { slug: 'kredity', tag: 'bank', name: 'Кредиты', phrase: 'Помогите закрыть кредит',
+    h1: 'Помощь с кредитами', title: 'Помощь с кредитом — как закрыть кредит, если нечем платить · в ноль.',
+    desc: 'Истории людей, которые не тянут платежи по кредиту или кредитке. Помоги закрыть долг частями — напрямую на карту автора.',
+    intro: ['Потеря дохода, болезнь или просто слишком много кредитов — и платежи перестают сходиться с зарплатой.',
+      'Банки идут навстречу чаще, чем кажется: реструктуризация, отсрочка или кредитные каникулы. Главное — обратиться до серьёзной просрочки.'],
+    tips: ['Напишите в банк заявление на реструктуризацию — лучше до просрочки.', 'Закрывайте сначала самые дорогие долги, например кредитку.', 'Если долгов много, узнайте о банкротстве — в том числе внесудебном через МФЦ.'] },
+  { slug: 'kollektory', tag: 'court', name: 'Коллекторы и суды', phrase: 'Помогите закрыть долг у коллекторов',
+    h1: 'Долг у коллекторов и приставов', title: 'Звонят коллекторы — что делать и как закрыть долг · в ноль.',
+    desc: 'Если долг передали коллекторам или приставам. Истории людей, которым звонят каждый день, и помощь, чтобы закрыть долг в ноль.',
+    intro: ['Когда долг уходит коллекторам или приставам, к деньгам добавляется давление: звонки, письма, списания с карты.',
+      'Закон о защите прав должников (230-ФЗ) ограничивает, как часто и в какое время коллекторы могут выходить на связь, и запрещает угрозы. О нарушениях можно жаловаться в ФССП.'],
+    tips: ['Записывайте звонки и сохраняйте сообщения.', 'Уточните у пристава, какие доходы нельзя списывать, и подайте заявление о сохранении прожиточного минимума.', 'О нарушениях коллекторов жалуйтесь в ФССП и Банк России.'] },
+  { slug: 'lechenie', tag: 'med', name: 'Лечение', phrase: 'Помогите с долгом на лечение',
+    h1: 'Долги из-за лечения', title: 'Долги на лечение и операции — помочь закрыть · в ноль.',
+    desc: 'Люди, которые влезли в долги ради лечения, операции или лекарств для себя и близких. Помоги закрыть долг — от 10 ₽.',
+    intro: ['Болезнь не ждёт зарплаты. Операцию, лекарства или реабилитацию часто оплачивают в кредит, а потом остаются с долгом.',
+      'За платное лечение можно вернуть налоговый вычет — 13% от расходов в пределах лимита. Это реальные деньги на погашение долга.'],
+    tips: ['Оформите налоговый вычет за лечение и лекарства.', 'Узнайте, положено ли лечение по ОМС или квоте — иногда платить не нужно.', 'Сохраняйте договоры и чеки из клиники.'] },
+  { slug: 'zhkh', tag: 'home', name: 'ЖКХ и жильё', phrase: 'Помогите закрыть долг за жильё',
+    h1: 'Долги за ЖКХ и жильё', title: 'Долг за коммуналку и аренду — помощь, чтобы закрыть · в ноль.',
+    desc: 'Долги за коммунальные услуги, аренду и жильё. Истории людей и помощь сообщества, чтобы закрыть долг до нуля.',
+    intro: ['Долг за коммуналку растёт тихо — пени, а потом ограничение услуг или суд.',
+      'Управляющие компании и ресурсники часто соглашаются на рассрочку, а если платежи за ЖКУ слишком велики для семейного бюджета, можно оформить субсидию.'],
+    tips: ['Попросите управляющую компанию о рассрочке письменно.', 'Проверьте, положена ли вам субсидия на оплату ЖКУ.', 'Проверьте начисления и пени — ошибки бывают.'] },
+  { slug: 'deti', tag: 'kids', name: 'Семьи с детьми', phrase: 'Помогите семье закрыть долг',
+    h1: 'Помощь семьям с детьми', title: 'Помощь семьям с детьми закрыть долги · в ноль.',
+    desc: 'Истории родителей, которые залезли в долги ради детей. Помоги семье закрыть долг — напрямую, от 10 ₽.',
+    intro: ['Одежда к школе, лечение, кружки, просто еда до зарплаты — родители часто берут займы ради детей.',
+      'Семьям с детьми положены пособия и выплаты, а детские пособия по закону нельзя списывать в счёт долгов.'],
+    tips: ['Проверьте на Госуслугах, какие выплаты вам положены.', 'Детские пособия нельзя списывать по долгам — если списали, требуйте вернуть.', 'Не берите микрозаймы «на детей» — ищите рассрочку.'] },
+  { slug: 'poterya-raboty', tag: 'work', name: 'Потеря работы', phrase: 'Помогите закрыть долг после потери работы',
+    h1: 'Долги после потери работы', title: 'Потерял работу и нечем платить долги — помощь · в ноль.',
+    desc: 'Сокращение, увольнение, задержка зарплаты — и долги, которые нечем платить. Помоги человеку закрыть долг и встать на ноги.',
+    intro: ['Пока ищешь новую работу, платежи по долгам никто не отменял.',
+      'Сообщите кредиторам о потере дохода сразу: с документом о сокращении проще договориться об отсрочке. Встаньте на учёт в центре занятости — это пособие и помощь с работой.'],
+    tips: ['Встаньте на учёт в центре занятости.', 'Сообщите банку о потере дохода и попросите отсрочку.', 'Составьте список долгов и платите сначала самые дорогие.'] },
+  { slug: 'ucheba', tag: 'study', name: 'Учёба', phrase: 'Помогите закрыть долг за учёбу',
+    h1: 'Долги за учёбу', title: 'Долг за учёбу или курсы — помочь закрыть · в ноль.',
+    desc: 'Долги за обучение, университет и курсы. Помоги человеку закрыть долг и доучиться.',
+    intro: ['Учёба — вложение в будущее, но кредит на неё приходится платить уже сейчас.',
+      'За обучение, как и за лечение, можно вернуть налоговый вычет. А по образовательному кредиту с господдержкой условия мягче обычного.'],
+    tips: ['Оформите налоговый вычет за обучение.', 'Узнайте про рассрочку оплаты у вуза или школы.', 'Если курсы не оказали услугу — требуйте возврат по договору.'] },
+];
+const TOPIC_BY_TAG = Object.fromEntries(TOPICS.map((t) => [t.tag, t]));
+const TOPIC_BY_SLUG = Object.fromEntries(TOPICS.map((t) => [t.slug, t]));
+const debtTopic = (d) => { const t = REC_TAGS.find(([, re]) => re.test(`${d.title} ${d.story}`)); return t ? TOPIC_BY_TAG[t[0]] || null : null; };
+const topicRef = (t) => t && { slug: t.slug, name: t.name, phrase: t.phrase };
+function topicDebts(t, closed = false) {
+  const re = REC_TAGS.find(([k]) => k === t.tag)[1];
+  const rows = db.prepare(`${DEBT_SELECT} WHERE d.hidden = 0 AND d.card IS NOT NULL AND ${closed ? 'd.paid >= d.amount' : 'd.paid < d.amount'}
+    ORDER BY ${closed ? 'd.id DESC' : '(d.verified_at IS NOT NULL) DESC, (d.amount - MIN(d.paid, d.amount)) ASC'} LIMIT 3000`).all();
+  return rows.filter((d) => re.test(`${d.title} ${d.story}`)).map((d) => ({ ...d, card: undefined, story: d.story.slice(0, 220) }));
+}
+// IndexNow: сразу сообщаем Яндексу (и другим поисковикам) о новых и изменённых страницах
+const INDEXNOW_ON = /^https:\/\//.test(PUBLIC_URL) && !/localhost|127\.0\.0\.1/.test(PUBLIC_URL) && process.env.INDEXNOW !== '0';
+let INDEXNOW_KEY = process.env.INDEXNOW_KEY || kvGet('indexnow_key');
+if (!INDEXNOW_KEY) { INDEXNOW_KEY = crypto.randomBytes(16).toString('hex'); kvSet('indexnow_key', INDEXNOW_KEY); }
+const indexQueue = new Set(); let indexTimer = null;
+function indexNow(...paths) {
+  if (!INDEXNOW_ON) return;
+  for (const p of paths) if (p) indexQueue.add(PUBLIC_URL + p);
+  if (!indexTimer) { indexTimer = setTimeout(flushIndexNow, 30000); indexTimer.unref?.(); }
+}
+async function flushIndexNow() {
+  indexTimer = null;
+  const urlList = [...indexQueue].slice(0, 1000); indexQueue.clear();
+  if (!urlList.length) return;
+  try {
+    const r = await fetch('https://yandex.com/indexnow', { method: 'POST', headers: { 'Content-Type': 'application/json; charset=utf-8' }, signal: AbortSignal.timeout(10000),
+      body: JSON.stringify({ host: new URL(PUBLIC_URL).host, key: INDEXNOW_KEY, keyLocation: `${PUBLIC_URL}/${INDEXNOW_KEY}.txt`, urlList }) });
+    if (!r.ok && r.status !== 202) console.error('indexnow', r.status);
+  } catch (e) { console.error('indexnow', e.message); }
+}
+// Ответы на частые вопросы — на странице миссии и в разметке FAQPage
+const MISSION_FAQ = [
+  ['Сайт берёт комиссию с помощи?', 'Нет. Помощь переводится напрямую на карту автора долга, сайт не держит чужие деньги и не берёт процент. Сайт зарабатывает только на платных услугах для авторов: публикации, проверке и бейдже.'],
+  ['Как понять, что история настоящая?', 'Публикация платная — это отсекает спам. Истории с галочкой «Проверено администрацией» модератор проверил вручную по документам и карте автора. Закрытые долги показывают отчёт автора.'],
+  ['Сколько можно перевести?', 'Любую сумму от 10 ₽, без регистрации. К переводу прикладывается чек из банка — после проверки чека помощь засчитывается в долг.'],
+  ['Как выложить свой долг?', 'Зарегистрируйся, оплати публикацию, расскажи историю и укажи карту для переводов. Первые 24 часа, пока нет пополнений, долг можно исправить.'],
+  ['Что такое «Важная помощь»?', 'Страница, где сообщество голосует за самую трудную из проверенных историй. Выбранная история становится целью дня, и её закрывают вместе.'],
+];
 const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? AND used_by_debt IS NULL LIMIT 1').get(userId);
 // Если помогать некому (все чужие долги закрыты) — публикация бесплатна
 // Помочь можно только долгу, у которого автор указал карту
@@ -876,6 +966,7 @@ async function api(req, res, url) {
     if (id === -1) return send(res, 400, { error: 'У тебя уже есть открытый долг. Новый можно выложить, когда этот закроется (или удали его, пока нет пополнений)' });
     if (!id) return send(res, 402, { error: PAID_POST ? `Сначала оплати публикацию — ${PUBLISH_PRICE} ₽` : `Сначала помоги любому чужому долгу от ${POST_FEE} ₽ — и сможешь выложить свой` });
     logConsent(req, user.id, ['public', 'truth', 'card_public'], id);
+    indexNow(`/d/${id}`, `/p/${user.id}`, (() => { const t = debtTopic({ title, story }); return t && `/tema/${t.slug}`; })());
     notify(`📝 <b>Новый долг №${id}</b> на ${rubTg(amount)} ₽\n«${tgEsc(title)}» · ${uid(user.id)}\n${PUBLIC_URL}/d/${id}`);
     return send(res, 200, { id });
   }
@@ -924,7 +1015,7 @@ async function api(req, res, url) {
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})$/))) {
     const d = visibleDebt(Number(m[1]), user);
     if (d && user && d.user_id === user.id) Object.assign(d, db.prepare('SELECT verify_state, verify_note FROM debts WHERE id = ?').get(d.id), { vdocs: vdocIds(d.id) }); // отказ видит только автор
-    if (d) { const g = dayGoal(); if (g && g.id === d.id) d.goal = g; }
+    if (d) { const g = dayGoal(); if (g && g.id === d.id) d.goal = g; d.topic = topicRef(debtTopic(d)); }
     return d ? send(res, 200, { debt: d }) : send(res, 404, { error: 'Нет такого долга' });
   }
 
@@ -1223,6 +1314,7 @@ async function api(req, res, url) {
     if (title === d.title && story === d.story && amount === d.amount) return send(res, 200, { debt: publicDebt(d.id) });
     // проверка администрацией подтверждала старые данные — после правки галочку снимаем
     db.prepare('UPDATE debts SET title = ?, story = ?, amount = ?, edited_at = ?, verified_at = NULL WHERE id = ?').run(title, story, amount, Date.now(), d.id);
+    indexNow(`/d/${d.id}`);
     notify(`✏️ <b>Долг №${d.id} изменён</b> автором · ${uid(user.id)}\n${d.amount !== amount ? `Сумма: ${rubTg(d.amount)} → ${rubTg(amount)} ₽\n` : ''}«${tgEsc(title)}»\n${PUBLIC_URL}/d/${d.id}`);
     return send(res, 200, { debt: publicDebt(d.id) });
   }
@@ -1240,6 +1332,7 @@ async function api(req, res, url) {
       return { s: 200, d };
     });
     if (r.s !== 200) return send(res, r.s, { error: r.error });
+    indexNow(`/d/${r.d.id}`, `/p/${user.id}`);
     notify(`🏁 <b>Долг №${r.d.id} закрыт досрочно</b> на ${rubTg(r.d.paid)} из ${rubTg(r.d.amount)} ₽ · ${uid(user.id)}\n${PUBLIC_URL}/d/${r.d.id}`);
     return send(res, 200, { debt: publicDebt(r.d.id) });
   }
@@ -1268,6 +1361,7 @@ async function api(req, res, url) {
     const text = cleanText(body.text, 1000);
     if (text.length < 10) return send(res, 400, { error: 'Напиши пару предложений: как закрыл долг и что изменилось' });
     db.prepare('UPDATE debts SET done_text = ?, done_at = ? WHERE id = ?').run(text, d.done_at || Date.now(), d.id);
+    indexNow(`/d/${d.id}`);
     if (!d.done_text) notify(`🧾 <b>Отчёт о закрытии долга №${d.id}</b> · ${uid(user.id)}\n${PUBLIC_URL}/d/${d.id}`);
     return send(res, 200, { debt: publicDebt(d.id) });
   }
@@ -1285,6 +1379,23 @@ async function api(req, res, url) {
       'Content-Security-Policy': "sandbox; default-src 'none'", 'Cross-Origin-Resource-Policy': 'same-origin' });
     return res.end(ph.data);
   }
+
+  // Темы и визитки авторов
+  if (route === 'GET /api/topics') {
+    return send(res, 200, { topics: TOPICS.map((t) => ({ slug: t.slug, name: t.name, h1: t.h1, desc: t.desc, open: topicDebts(t).length })) });
+  }
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/topics\/([a-z-]{2,40})$/))) {
+    const t = TOPIC_BY_SLUG[m[1]];
+    if (!t) return send(res, 404, { error: 'Нет такой темы' });
+    const closed = topicDebts(t, true);
+    return send(res, 200, { topic: { slug: t.slug, name: t.name, h1: t.h1, desc: t.desc, intro: t.intro, tips: t.tips }, debts: topicDebts(t).slice(0, 60),
+      closed: closed.slice(0, 6), closedCount: closed.length, others: TOPICS.filter((x) => x !== t).map((x) => ({ slug: x.slug, name: x.name })) });
+  }
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/authors\/(\d{1,12})$/))) {
+    const a = authorCard(Number(m[1]));
+    return a ? send(res, 200, { author: a }) : send(res, 404, { error: 'Нет такой страницы' });
+  }
+  if (route === 'GET /api/faq') return send(res, 200, { faq: MISSION_FAQ });
 
   // Рекомендации на странице долга: похожая история, почти закрытый, ещё без помощи, выбор сообщества
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/recs$/))) {
@@ -1648,6 +1759,8 @@ const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;
 const rubFmt = (n) => Math.round(n).toLocaleString('ru-RU').replace(/\u00a0|,/g, ' ');
 const clip = (t, n) => { t = String(t).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).replace(/\s+\S*$/, '') + '…' : t; };
 
+const crumbs = (...items) => ({ '@context': 'https://schema.org', '@type': 'BreadcrumbList',
+  itemListElement: [['в ноль.', '/'], ...items].map(([name, p], n) => ({ '@type': 'ListItem', position: n + 1, name, item: PUBLIC_URL + p })) });
 function seoHead({ title, description, pathName = '/', noindex = false, type = 'website', jsonld }) {
   const url = PUBLIC_URL + pathName;
   const tags = [
@@ -1669,10 +1782,20 @@ function seoHead({ title, description, pathName = '/', noindex = false, type = '
     `<meta name="twitter:description" content="${escHtml(description)}">`,
     `<meta name="twitter:image" content="${PUBLIC_URL}/og.png">`,
   ];
-  if (jsonld) tags.push(`<script type="application/ld+json">${JSON.stringify(jsonld).replace(/</g, '\\u003c')}</script>`);
+  for (const j of [].concat(jsonld || [])) tags.push(`<script type="application/ld+json">${JSON.stringify(j).replace(/</g, '\\u003c')}</script>`);
   return tags.join('\n');
 }
 
+// Визитка автора /p/<id>: имя, бейдж Threads и все его видимые долги (ссылку ставят в шапку профиля)
+function authorCard(id) {
+  const u = db.prepare('SELECT id, name FROM users WHERE id = ? AND deleted_at IS NULL').get(id);
+  if (!u) return null;
+  const debts = db.prepare(`${DEBT_SELECT} WHERE d.user_id = ? AND d.hidden = 0 AND d.card IS NOT NULL ORDER BY (d.paid < d.amount) DESC, d.id DESC LIMIT 50`).all(id)
+    .map((d) => ({ ...d, card: undefined }));
+  if (!debts.length) return null;
+  const threads = debts.find((d) => d.threads)?.threads || null;
+  return { id: u.id, name: u.name, threads, debts, raised: debts.reduce((a, d) => a + d.paid, 0), helpers: debts.reduce((a, d) => a + (d.helpers || 0), 0) };
+}
 // Публичная статистика: сколько раз помогли и сколько денег (без имён и почт)
 function fullStats() {
   const one = (sql, ...a) => db.prepare(sql).get(...a);
@@ -1731,22 +1854,47 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
     } else {
       const left = Math.max(0, d.amount - d.paid);
       const closed = left === 0;
-      const title = closed ? `${d.title} — закрыт в ноль. · в ноль.` : `${d.title} — осталось ${rubFmt(left)} ₽ · в ноль.`;
-      const description = clip(`${closed ? 'Долг закрыт полностью.' : `Осталось ${rubFmt(left)} ₽ из ${rubFmt(d.amount)} ₽.`} ${d.story}`, 160);
-      head = seoHead({ title, description, pathName: `/d/${d.id}`, type: 'article', noindex: !!d.hidden });
+      const tp = debtTopic(d);
+      const title = closed ? `${d.title} — закрыт в ноль · в ноль.` : `${tp ? tp.phrase : 'Помогите закрыть долг'}: ${d.title} — осталось ${rubFmt(left)} ₽ · в ноль.`;
+      const description = clip(`${closed ? 'Долг закрыт полностью.' : `Осталось ${rubFmt(left)} ₽ из ${rubFmt(d.amount)} ₽. Помочь можно от 10 ₽, напрямую автору.`} ${d.story}`, 160);
+      head = seoHead({ title, description, pathName: `/d/${d.id}`, type: 'article', noindex: !!d.hidden,
+        jsonld: crumbs(...(tp ? [[tp.name, `/tema/${tp.slug}`]] : []), [d.title, `/d/${d.id}`]) });
       body = `<article class="debt seo-pre"><div class="amount display">${closed ? '0' : rubFmt(left)} ₽</div>
 <div class="of">${closed ? 'закрыт полностью' : `осталось из ${rubFmt(d.amount)} ₽`}</div>
-<h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p></article>`;
+<h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p>
+<p>${tp ? `<a href="/tema/${tp.slug}">Другие истории: ${escHtml(tp.name)}</a> · ` : ''}<a href="/p/${d.user_id}">Все долги автора</a></p></article>`;
     }
   } else if (LEGAL_PAGES.has(p)) {
     const doc = legalPage(p.slice(1), { site: new URL(PUBLIC_URL).host, url: PUBLIC_URL });
     head = seoHead({ title: doc.title, description: doc.description, pathName: p });
     body = `<article class="legal">${doc.html}</article>`;
+  } else if (p === '/tema') {
+    head = seoHead({ title: 'Темы долгов — микрозаймы, кредиты, лечение, ЖКХ · в ноль.', pathName: '/tema',
+      description: 'Долги по темам: микрозаймы, кредиты, коллекторы, лечение, ЖКХ, семьи с детьми. Выбери тему и помоги закрыть чужой долг — от 10 ₽.',
+      jsonld: crumbs(['Темы', '/tema']) });
+    body = `<section class="seo-pre"><h1 class="page-h display">Темы долгов</h1><ul class="seo-list">${TOPICS.map((t) => `<li><a href="/tema/${t.slug}">${escHtml(t.h1)}</a></li>`).join('')}</ul></section>`;
+  } else if ((m = p.match(/^\/tema\/([a-z-]{2,40})$/)) && TOPIC_BY_SLUG[m[1]]) {
+    const t = TOPIC_BY_SLUG[m[1]], list = topicDebts(t).slice(0, 50);
+    head = seoHead({ title: t.title, description: t.desc, pathName: p,
+      jsonld: [crumbs(['Темы', '/tema'], [t.name, p]), { '@context': 'https://schema.org', '@type': 'ItemList', name: t.h1,
+        itemListElement: list.slice(0, 20).map((d, n) => ({ '@type': 'ListItem', position: n + 1, url: `${PUBLIC_URL}/d/${d.id}`, name: d.title })) }] });
+    body = `<section class="seo-pre"><h1 class="page-h display">${escHtml(t.h1)}</h1>${t.intro.map((x) => `<p>${escHtml(x)}</p>`).join('')}
+<ul>${t.tips.map((x) => `<li>${escHtml(x)}</li>`).join('')}</ul>
+<ul class="seo-list">${list.map((d) => `<li><a href="/d/${d.id}">${escHtml(d.title)} — осталось ${rubFmt(d.amount - d.paid)} ₽</a></li>`).join('')}</ul></section>`;
+  } else if ((m = p.match(/^\/p\/(\d{1,12})$/)) && authorCard(Number(m[1]))) {
+    const a = authorCard(Number(m[1])), open = a.debts.find((d) => d.paid < d.amount);
+    head = seoHead({ title: `${a.name} — ${open ? `помогите закрыть долг, осталось ${rubFmt(open.amount - open.paid)} ₽` : 'долги закрыты в ноль'} · в ноль.`, pathName: p,
+      description: clip(open ? `${open.title}. ${open.story}` : `${a.name} закрыл долги вместе с сообществом «в ноль.».`, 160),
+      jsonld: crumbs([a.name, p]) });
+    body = `<section class="seo-pre"><h1 class="page-h display">${escHtml(a.name)}</h1><ul class="seo-list">${a.debts.map((d) => `<li><a href="/d/${d.id}">${escHtml(d.title)}</a></li>`).join('')}</ul></section>`;
   } else if (p === '/mission') {
     head = seoHead({ title: 'Миссия — в ноль.', pathName: '/mission',
+      jsonld: [crumbs(['Миссия', '/mission']), { '@context': 'https://schema.org', '@type': 'FAQPage',
+        mainEntity: MISSION_FAQ.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })) }],
       description: 'Зачем существует «в ноль.»: чтобы никто не оставался с долгом один на один. Помощь напрямую на карту автора, без процентов, с проверкой чеков, проверенными историями и отчётами о закрытии.' });
     body = `<section class="seo-pre"><h1 class="page-h display">Миссия «в ноль.»</h1>
-<p class="lead">Чтобы никто не оставался с долгом один на один. Люди помогают друг другу закрыть долги — напрямую на карту автора, без процентов и посредников.</p></section>`;
+<p class="lead">Чтобы никто не оставался с долгом один на один. Люди помогают друг другу закрыть долги — напрямую на карту автора, без процентов и посредников.</p>
+${MISSION_FAQ.map(([q, a]) => `<h2>${escHtml(q)}</h2><p>${escHtml(a)}</p>`).join('')}</section>`;
   } else if (p === '/stats') {
     const st = fullStats();
     head = seoHead({ title: `Статистика — ${rubFmt(st.raised)} ₽ собрано · в ноль.`, pathName: '/stats',
@@ -1771,6 +1919,10 @@ function sitemap(res) {
   const day = (t) => new Date(t).toISOString().slice(0, 10);
   const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts WHERE hidden = 0 AND card IS NOT NULL ORDER BY id DESC LIMIT 45000').all();
   const urls = [`<url><loc>${PUBLIC_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
+    `<url><loc>${PUBLIC_URL}/tema</loc><changefreq>daily</changefreq><priority>0.7</priority></url>`,
+    ...TOPICS.map((t) => `<url><loc>${PUBLIC_URL}/tema/${t.slug}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>`),
+    ...db.prepare('SELECT DISTINCT d.user_id AS id FROM debts d JOIN users u ON u.id = d.user_id WHERE d.hidden = 0 AND d.card IS NOT NULL AND u.deleted_at IS NULL LIMIT 20000').all()
+      .map((a) => `<url><loc>${PUBLIC_URL}/p/${a.id}</loc><changefreq>weekly</changefreq><priority>0.5</priority></url>`),
     `<url><loc>${PUBLIC_URL}/mission</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>`,
     `<url><loc>${PUBLIC_URL}/stats</loc><changefreq>daily</changefreq><priority>0.6</priority></url>`,
     `<url><loc>${PUBLIC_URL}/offer</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`,
@@ -1784,6 +1936,7 @@ function sitemap(res) {
 const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+  if (url.pathname === `/${INDEXNOW_KEY}.txt`) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(INDEXNOW_KEY); }
   if (url.pathname === '/robots.txt') return robots(res);
   if (url.pathname === '/sitemap.xml') return sitemap(res);
   let rel;

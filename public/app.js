@@ -157,6 +157,7 @@ function currentRoute() {
   if (h && h !== '#' && h !== '#/') return h;
   if (/^\/stats\/?$/.test(location.pathname)) return '#/stats';
   if (/^\/mission\/?$/.test(location.pathname)) return '#/mission';
+  { const t = location.pathname.match(/^\/(tema(?:\/[a-z-]{2,40})?|p\/\d{1,12})\/?$/); if (t) return '#/' + t[1]; }
   if (/^\/(offer|privacy|consent|consent-public)\/?$/.test(location.pathname)) return '#/legal';
   const m = location.pathname.match(/^\/d\/(\d{1,12})\/?$/);
   return m ? '#/d/' + m[1] : '#/';
@@ -188,10 +189,10 @@ function renderDebt(d, path) {
   const own = me && me.id === d.user_id;
   const ownGuest = !me && mineIds.includes(d.user_id); // вышел из аккаунта, но это его долг
   history.replaceState(null, '', path ?? '/d/' + d.id);
-  document.title = `${d.title} — ${left ? `осталось ${rub(left)} ₽` : 'закрыт'} · в ноль.`;
+  document.title = left ? `${d.topic ? d.topic.phrase : 'Помогите закрыть долг'}: ${d.title} — осталось ${rub(left)} ₽ · в ноль.` : `${d.title} — закрыт в ноль · в ноль.`;
   view.innerHTML = `<div class="debt">
     ${helpMode && !own ? `<div class="meta helpnote"><span class="ava">1</span><b>${credit > 0 ? `Ты уже помог на ${rub(credit)} ₽ — докинь ещё ${rub(Math.max(minPay, fee - credit))} ₽` : `Помоги этому или любому другому долгу от ${fee} ₽`}</b><span>— и выложишь свой</span></div>`
-      : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><b>${esc(d.author)}</b><span>долг №${d.id}</span>${own ? '' : `<button class="linkbtn report share-other" id="shareOther" title="Поделиться в Threads / Instagram" aria-label="Поделиться в Threads / Instagram"><svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Поделиться</span></button>`}${me?.admin ? `<button class="linkbtn report" id="modBtn">${d.hidden ? 'Вернуть' : 'Скрыть'}</button>` : own ? '' : '<button class="linkbtn report" id="repBtn" title="Пожаловаться на долг">Пожаловаться</button>'}</div>`}
+      : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><a class="meta-author" href="/p/${d.user_id}"><b>${esc(d.author)}</b></a><span>долг №${d.id}</span>${own ? '' : `<button class="linkbtn report share-other" id="shareOther" title="Поделиться в Threads / Instagram" aria-label="Поделиться в Threads / Instagram"><svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Поделиться</span></button>`}${me?.admin ? `<button class="linkbtn report" id="modBtn">${d.hidden ? 'Вернуть' : 'Скрыть'}</button>` : own ? '' : '<button class="linkbtn report" id="repBtn" title="Пожаловаться на долг">Пожаловаться</button>'}</div>`}
     ${d.hidden ? `<p class="hidden-note">${d.hidden === 2 ? 'Долг скрыт по жалобам до проверки модератором.' : d.hidden === 3 ? 'Автор удалил аккаунт.' : 'Долг скрыт модератором.'} Другие его не видят${own ? ', вывод пока недоступен. Вопросы — в поддержку' : ''}.</p>` : ''}
     <div class="amount display">${closed ? '<span class="zero">0</span>' : rub(left)}<span class="cur"> ₽</span></div>
     <div class="of">${closed ? (d.closed_early_at ? `закрыт досрочно · собрали ${rub(d.amount)} из ${rub(d.orig_amount)} ₽` : 'закрыт полностью') : `осталось из ${rub(d.amount)} ₽`}</div>
@@ -202,6 +203,7 @@ function renderDebt(d, path) {
     ${d.verified_at ? `<button type="button" class="verified" id="verBadge">${VERIFIED_ICON}Проверено администрацией</button>` : ''}
     <h1 class="title display">${esc(d.title)}</h1>
     <p class="story">${esc(d.story)}</p>
+    <div class="debt-links">${d.topic ? `<a class="topic-chip" href="/tema/${d.topic.slug}">Похожие истории: ${esc(d.topic.name)} →</a>` : ''}<a class="topic-chip" href="/p/${d.user_id}">Все долги автора →</a></div>
     ${proofsHtml(d, own)}
     ${doneHtml(d, own, closed)}
     <div class="wishes" id="wishes" hidden></div>
@@ -520,12 +522,15 @@ async function loadPayout(d) {
       </div>` : ''}
       ${verifyHtml(d)}
       ${threadsBox(d)}
+      <div class="th-box au-mini"><div><b>Твоя ссылка-визитка</b><span>Поставь в шапку Threads или Instagram — там все твои долги и отчёты.</span></div>
+        <div class="au-copy"><code>${esc(location.host)}/p/${d.user_id}</code><button class="btn ghost" type="button" id="auCopy2">Скопировать</button></div></div>
       ${OWN_ACTIONS(d)}
       ${d.paid > 0 || d.helpers ? '<button class="linkbtn hist-open" id="histBtn" type="button">История помощи и чеки</button><div class="hist" id="hist" hidden></div>' : ''}`;
     $('#cardBtn').onclick = () => openCard(d);
     if ($('#editBtn')) $('#editBtn').onclick = () => openEdit(d);
     if ($('#closeBtn')) $('#closeBtn').onclick = () => closeEarly(d);
     wireVerify(d); wireThreads(d);
+    $('#auCopy2').onclick = async () => { const l = `https://${location.host}/p/${d.user_id}`; try { await navigator.clipboard.writeText(l); toast('Ссылка скопирована'); } catch { toast(l); } };
     if ($('#histBtn')) $('#histBtn').onclick = () => toggleHistory(d);
     wireOwnActions(d, box);
   }
@@ -1312,12 +1317,71 @@ function paintOnline(n) {
   if (prev !== n) { b.textContent = n; b.classList.remove('bump'); void b.offsetWidth; b.classList.add('bump'); }
   el.querySelector('span').textContent = plural(n, 'человек', 'человека', 'человек') + ' сейчас на сайте';
 }
+// Темы долгов: хаб /tema и страница темы /tema/<slug>
+const debtCard = (x, extra = '') => {
+  const left = Math.max(0, x.amount - x.paid), pct = Math.min(100, x.paid / x.amount * 100);
+  return `<a class="rec tp-card" href="/d/${x.id}">${extra}
+    <b>${esc(x.title)}</b><p>${esc(x.story)}</p>
+    <span class="rec-bar"><u data-w="${pct.toFixed(1)}"></u></span>
+    <span class="rec-foot"><span>${left ? `осталось <b>${rub(left)} ₽</b>` : `<b>в ноль ✓</b> · ${rub(x.amount)} ₽`}</span>${x.verified_at ? `<span class="rec-v">${VERIFIED_ICON}</span>` : ''}</span></a>`;
+};
+const paintBars = () => requestAnimationFrame(() => requestAnimationFrame(() => view.querySelectorAll('.rec-bar u').forEach((u) => { u.style.width = u.dataset.w + '%'; })));
+async function topicsView() {
+  history.replaceState(null, '', '/tema');
+  document.title = 'Темы долгов — микрозаймы, кредиты, лечение, ЖКХ · в ноль.';
+  document.body.classList.remove('on-debt');
+  let r; try { r = await api('/topics'); } catch { view.innerHTML = '<p class="lead center">Не получилось загрузить</p>'; return; }
+  view.innerHTML = `<div class="topics">
+    <div class="tp-hero"><span class="section-h">Темы</span><h1 class="display">С чем люди <em>не справляются</em> сами</h1>
+      <p class="lead">Выбери тему, которая откликается, — внутри живые истории и полезные советы, что делать с таким долгом.</p></div>
+    <div class="tp-grid">${r.topics.map((t) => `<a class="tp-tile" href="/tema/${t.slug}"><b>${esc(t.name)}</b><span>${esc(t.desc)}</span>
+      <em>${t.open ? `${t.open} ${plural(t.open, 'открытый долг', 'открытых долга', 'открытых долгов')} →` : 'смотреть →'}</em></a>`).join('')}</div>
+  </div>`;
+}
+async function topicView(slug) {
+  document.body.classList.remove('on-debt');
+  let r; try { r = await api('/topics/' + slug); } catch { view.innerHTML = '<p class="lead center">Такой темы нет</p>'; return; }
+  const t = r.topic;
+  history.replaceState(null, '', '/tema/' + t.slug);
+  document.title = `${t.h1} · в ноль.`;
+  view.innerHTML = `<div class="topics">
+    <div class="crumbs"><a href="/">в ноль.</a><span>›</span><a href="/tema">Темы</a><span>›</span><span>${esc(t.name)}</span></div>
+    <div class="tp-hero"><h1 class="display">${esc(t.h1)}</h1>${t.intro.map((x) => `<p class="lead">${esc(x)}</p>`).join('')}</div>
+    <div class="tp-tips"><b>Что можно сделать самому</b><ul>${t.tips.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></div>
+    <div class="recs-h tp-h"><span class="section-h">Им нужна помощь · ${r.debts.length}</span><span>переводы напрямую автору, от ${rub(minPay)} ₽</span></div>
+    ${r.debts.length ? `<div class="tp-list">${r.debts.map((x) => debtCard(x)).join('')}</div>` : '<p class="lead">Сейчас открытых долгов по этой теме нет — <a href="/">помоги любому другому</a>.</p>'}
+    ${r.closed.length ? `<div class="recs-h tp-h"><span class="section-h">Уже закрыли в ноль · ${r.closedCount}</span></div><div class="tp-list">${r.closed.map((x) => debtCard(x, x.done_text ? '<span class="rec-tag rec-almost-tag"><i>✓</i>Есть отчёт</span>' : '')).join('')}</div>` : ''}
+    <div class="tp-others"><span class="section-h">Другие темы</span><div>${r.others.map((x) => `<a class="topic-chip" href="/tema/${x.slug}">${esc(x.name)}</a>`).join('')}</div></div>
+  </div>`;
+  paintBars();
+}
+// Визитка автора /p/<id>: ссылку ставят в шапку Threads / Instagram
+async function authorView(id) {
+  document.body.classList.remove('on-debt');
+  let r; try { r = await api('/authors/' + id); } catch { view.innerHTML = '<p class="lead center">Такой страницы нет</p>'; return; }
+  const a = r.author, own = me && me.id === a.id, open = a.debts.filter((d) => d.paid < d.amount), done = a.debts.filter((d) => d.paid >= d.amount);
+  history.replaceState(null, '', '/p/' + a.id);
+  document.title = `${a.name} · в ноль.`;
+  const link = `${location.host}/p/${a.id}`;
+  view.innerHTML = `<div class="topics author">
+    <div class="au-head"><span class="au-ava"><i>${esc(a.name[0].toUpperCase())}</i></span>
+      <div><h1 class="display">${esc(a.name)}</h1><p>${open.length ? 'Закрывает долг вместе с сообществом «в ноль.»' : 'Закрыл долги вместе с сообществом «в ноль.»'}</p></div></div>
+    ${a.threads ? threadsBadge(a.threads) : ''}
+    <div class="ms-nums au-nums"><div><b>${rub(a.raised)} ₽</b><span>собрано</span></div><div><b>${rub(a.helpers)}</b><span>${plural(a.helpers, 'человек помог', 'человека помогли', 'человек помогли')}</span></div><div><b>${done.length}</b><span>${plural(done.length, 'долг закрыт', 'долга закрыто', 'долгов закрыто')}</span></div></div>
+    ${own ? `<div class="au-own"><b>Это твоя визитка</b><span>Поставь ссылку в шапку профиля Threads или Instagram — подписчики сразу увидят твой долг и смогут помочь.</span>
+      <div class="au-copy"><code>${esc(link)}</code><button class="btn" type="button" id="auCopy">Скопировать</button></div></div>` : ''}
+    ${open.length ? `<div class="recs-h tp-h"><span class="section-h">Нужна помощь</span></div><div class="tp-list">${open.map((x) => debtCard(x)).join('')}</div>` : ''}
+    ${done.length ? `<div class="recs-h tp-h"><span class="section-h">Закрыто в ноль</span></div><div class="tp-list">${done.map((x) => debtCard(x, x.done_text ? '<span class="rec-tag rec-almost-tag"><i>✓</i>Есть отчёт</span>' : '')).join('')}</div>` : ''}
+  </div>`;
+  if ($('#auCopy')) $('#auCopy').onclick = async () => { try { await navigator.clipboard.writeText('https://' + link); toast('Ссылка скопирована'); } catch { toast(link); } };
+  paintBars();
+}
 // Миссия: зачем существует сайт и как всё устроено — для помощников и для авторов
 async function missionView() {
   history.replaceState(null, '', '/mission');
   document.title = 'Миссия · в ноль.';
   document.body.classList.remove('on-debt');
-  let st = null; try { st = await api('/stats?full=1'); } catch {}
+  let st = null, faq = []; try { [st, faq] = await Promise.all([api('/stats?full=1'), api('/faq').then((r) => r.faq)]); } catch {}
   const price = (v, d) => rub(v || d);
   const card = (ic, t, x) => `<div class="ms-card"><i>${ic}</i><b>${t}</b><p>${x}</p></div>`;
   view.innerHTML = `<div class="mission">
@@ -1378,6 +1442,8 @@ async function missionView() {
       ${st ? `<p>Сейчас ${st.verifiedPct}% историй проверены администрацией. Вся статистика — открыта: <a href="#/stats">сколько собрали, сколько закрыли и что осталось</a>.</p>` : ''}
     </section>
 
+    ${faq.length ? `<section class="ms-sec"><h2 class="display">Частые вопросы</h2><div class="ms-faq">${faq.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}</div></section>` : ''}
+    <section class="ms-sec"><h2 class="display">Истории по темам</h2><div class="tp-others ms-topics"><a class="topic-chip" href="/tema">Все темы →</a></div></section>
     <section class="ms-cta">
       <h2 class="display">Начни с малого</h2>
       <p>Один перевод от ${rub(minPay)} ₽ — и чей-то долг на шаг ближе к нулю.</p>
@@ -1678,6 +1744,9 @@ async function route() {
   if (h === '#/me') return meView();
   if (h === '#/stats') return statsView();
   if (h === '#/mission') return missionView();
+  if (h === '#/tema') return topicsView();
+  { const t = h.match(/^#\/tema\/([a-z-]{2,40})$/); if (t) return topicView(t[1]); }
+  { const t = h.match(/^#\/p\/(\d{1,12})$/); if (t) return authorView(Number(t[1])); }
   if (h === '#/list') return listView();
   if (h === '#/important') return importantView();
   if (h === '#/admin') return adminView();
@@ -1692,6 +1761,17 @@ async function route() {
   current = null; return randomDebt();
 }
 window.addEventListener('hashchange', route);
+// Внутренние ссылки вида /tema/…, /p/…, /d/… — без перезагрузки страницы (а для поисковиков это обычные ссылки)
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="/"]');
+  if (!a || a.target || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  const u = new URL(a.href);
+  if (!/^\/(tema(\/[a-z-]{2,40})?|p\/\d{1,12}|d\/\d{1,12}|mission|stats)\/?$/.test(u.pathname)) return;
+  e.preventDefault();
+  history.pushState(null, '', u.pathname);
+  route();
+});
+window.addEventListener('popstate', () => { if (!location.hash) route(); });
 loadMe().then(route); loadStats();
 
 /* ---------- Сейчас онлайн: вкладка раз в 30 секунд говорит «я тут» (случайная метка, без данных) ---------- */
