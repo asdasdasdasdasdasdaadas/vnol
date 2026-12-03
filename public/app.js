@@ -46,9 +46,27 @@ let verifyPrice = null, publishPrice = null, paidPost = false;
 const VERIFIED_ICON = '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 1.8l2.1 1.6 2.6-.2.8 2.5 2.2 1.4-.9 2.5.9 2.5-2.2 1.4-.8 2.5-2.6-.2L10 18.2l-2.1-1.6-2.6.2-.8-2.5-2.2-1.4.9-2.5-.9-2.5 2.2-1.4.8-2.5 2.6.2z" fill="currentColor"/><path d="M6.6 10.2l2.3 2.3 4.5-4.7" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
+// Цель дня — тонкая полоска под шапкой на всех страницах (кроме тех, где уже есть большая карточка)
+let goal = null;
+function paintStrip() {
+  let el = $('#goalStrip');
+  if (!el) { el = document.createElement('a'); el.id = 'goalStrip'; el.className = 'goal-strip'; document.querySelector('header').after(el); }
+  const h = location.hash, onGoalDebt = goal && current && current.id === goal.id && (/^#\/(d\/\d+)?$/.test(h) || h === '' || location.pathname === '/d/' + goal.id);
+  if (!goal || goal.left <= 0 || h === '#/important' || h === '#/admin' || onGoalDebt) { el.hidden = true; return; }
+  const pct = Math.min(100, goal.paid / goal.amount * 100);
+  el.href = '#/d/' + goal.id;
+  el.hidden = false;
+  el.innerHTML = `<div class="wrap"><span class="goal-k"><i></i>Цель дня</span>
+    <span class="gs-t">Закрыть «${esc(goal.title)}»</span>
+    <span class="gs-bar"><i data-w="${pct.toFixed(1)}"></i></span>
+    <span class="gs-n">${goal.today ? `+${rub(goal.today)} ₽ сегодня · ` : ''}осталось <b>${rub(goal.left)} ₽</b></span>
+    <span class="gs-go">Помочь →</span></div>`;
+  requestAnimationFrame(() => { const i = el.querySelector('.gs-bar i'); if (i) i.style.width = i.dataset.w + '%'; });
+}
+setInterval(() => { if (!document.hidden) api('/me').then((r) => { goal = r.goal || null; paintStrip(); }).catch(() => {}); }, 60000);
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost;
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost; goal = r.goal || null; paintStrip();
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   const listLink = `<a class="nav-stats nav-list" href="#/list" aria-label="Все долги"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="8.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="13.5" width="10" height="3" rx="1.2"/></svg><span>Все долги</span></a>`;
@@ -198,7 +216,7 @@ function renderDebt(d, path) {
     </div>
     ${own ? '' : '<span class="hint"><kbd>→</kbd> следующий &nbsp; <kbd>R</kbd> случайный</span>'}
   </div>`;
-  paintGoal(view);
+  paintGoal(view); paintStrip();
   const bar = view.querySelector('.bar i');
   bar.style.width = '0';
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
@@ -1384,6 +1402,7 @@ async function route() {
   document.querySelectorAll('nav .nav-stats').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === h));
   document.body.classList.toggle('on-debt', /^#\/(d\/\d+)?$/.test(h) || h === '#/new');
   window.scrollTo(0, 0);
+  paintStrip();
   let m;
   if (h === '#/login' || h === '#/register') {
     history.replaceState(null, '', '/');
