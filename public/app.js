@@ -42,7 +42,7 @@ function toast(msg) {
 }
 
 const fmtCard = (c) => String(c || '').replace(/(\d{4})(?=\d)/g, '$1 ');
-let verifyPrice = null, publishPrice = null, paidPost = false;
+let verifyPrice = null, publishPrice = null, paidPost = false, threadsPrice = null;
 const VERIFIED_ICON = '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 1.8l2.1 1.6 2.6-.2.8 2.5 2.2 1.4-.9 2.5.9 2.5-2.2 1.4-.8 2.5-2.6-.2L10 18.2l-2.1-1.6-2.6.2-.8-2.5-2.2-1.4.9-2.5-.9-2.5 2.2-1.4.8-2.5 2.6.2z" fill="currentColor"/><path d="M6.6 10.2l2.3 2.3 4.5-4.7" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
@@ -66,7 +66,7 @@ function paintStrip() {
 setInterval(() => { if (!document.hidden) api('/me').then((r) => { goal = r.goal || null; paintStrip(); }).catch(() => {}); }, 60000);
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost; goal = r.goal || null; paintStrip();
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; threadsPrice = r.threadsPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost; goal = r.goal || null; paintStrip();
   const nav = $('#nav');
   const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
   const listLink = `<a class="nav-stats nav-list" href="#/list" aria-label="Все долги"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="8.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="13.5" width="10" height="3" rx="1.2"/></svg><span>Все долги</span></a>`;
@@ -196,6 +196,7 @@ function renderDebt(d, path) {
     <div class="of">${closed ? (d.closed_early_at ? `закрыт досрочно · собрали ${rub(d.amount)} из ${rub(d.orig_amount)} ₽` : 'закрыт полностью') : `осталось из ${rub(d.amount)} ₽`}</div>
     <div class="bar"><i></i></div>
     <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
+    ${d.threads ? threadsBadge(d.threads) : ''}
     ${d.goal && !closed ? goalHtml(d.goal) : ''}
     ${d.verified_at ? `<button type="button" class="verified" id="verBadge">${VERIFIED_ICON}Проверено администрацией</button>` : ''}
     <h1 class="title display">${esc(d.title)}</h1>
@@ -253,6 +254,32 @@ function renderDebt(d, path) {
 }
 
 // Удалить свой долг можно, пока по нему нет пополнений
+// Бейдж профиля Threads: платная услуга автора — ссылка на живой профиль рядом с долгом
+const THREADS_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><circle cx="12" cy="12" r="3.6" fill="none" stroke="currentColor" stroke-width="2"/><path d="M15.6 12v1.3a2.6 2.6 0 0 0 5.2 0V12A8.8 8.8 0 1 0 17 19.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+const threadsBadge = (nick) => `<a class="th-badge" href="https://www.threads.com/@${encodeURIComponent(nick)}" target="_blank" rel="noopener nofollow ugc">${THREADS_ICON}<span>@${esc(nick)}</span><small>профиль автора в Threads</small></a>`;
+function threadsBox(d) {
+  if (d.threads != null) return `<div class="th-box on"><div><b>${THREADS_ICON} Бейдж Threads${d.threads ? `: @${esc(d.threads)}` : ' скрыт'}</b><span>Ник можно поменять бесплатно</span></div>
+    <form class="th-form" id="thForm"><input class="field" name="nick" placeholder="@ник или ссылка на профиль" value="${d.threads ? '@' + esc(d.threads) : ''}" autocomplete="off"><button class="btn ghost">Сохранить</button>${d.threads ? '<button class="btn ghost" type="button" id="thOff">Скрыть</button>' : ''}</form></div>`;
+  if (!threadsPrice) return '';
+  return `<div class="th-box"><div><b>${THREADS_ICON} Бейдж профиля Threads — ${threadsPrice} ₽</b>
+      <span>Рядом с долгом появится ссылка на твой профиль: люди видят живого человека, могут подписаться и следить, как закрывается долг. Таким историям доверяют и помогают охотнее.</span></div>
+    <form class="th-form" id="thForm"><input class="field" name="nick" placeholder="@ник или ссылка на профиль" autocomplete="off" required><button class="btn">Подключить за ${threadsPrice} ₽</button></form>
+    <p class="th-note">Один раз на этот долг, ник потом меняется бесплатно. Оплата картой через Т-Банк.</p></div>`;
+}
+function wireThreads(d) {
+  const f = $('#thForm');
+  if (!f) return;
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = f.querySelector('button'); btn.disabled = true;
+    try {
+      const r = await api(`/debts/${d.id}/threads`, { nick: f.nick.value });
+      if (r.url) { location.href = r.url; return; }
+      toast('Сохранено'); renderDebt(r.debt);
+    } catch (err) { toast(err.message); btn.disabled = false; }
+  };
+  if ($('#thOff')) $('#thOff').onclick = async () => { try { const r = await api(`/debts/${d.id}/threads`, { remove: true }); toast('Бейдж скрыт'); renderDebt(r.debt); } catch (err) { toast(err.message); } };
+}
 // Отчёт о закрытии: автор рассказывает всем, что долг правда погашен
 const doneIds = (d) => String(d.done_photos || '').split(',').filter(Boolean).map(Number);
 function doneHtml(d, own, closed) {
@@ -470,12 +497,13 @@ async function loadPayout(d) {
         ${d.paid > 0 ? `<button class="btn ghost" type="button" id="closeBtn">🏁 Закрыть досрочно</button><span>если остаток закрыл сам или долг списали</span>` : ''}
       </div>` : ''}
       ${verifyHtml(d)}
+      ${threadsBox(d)}
       ${OWN_ACTIONS(d)}
       ${d.paid > 0 || d.helpers ? '<button class="linkbtn hist-open" id="histBtn" type="button">История помощи и чеки</button><div class="hist" id="hist" hidden></div>' : ''}`;
     $('#cardBtn').onclick = () => openCard(d);
     if ($('#editBtn')) $('#editBtn').onclick = () => openEdit(d);
     if ($('#closeBtn')) $('#closeBtn').onclick = () => closeEarly(d);
-    wireVerify(d);
+    wireVerify(d); wireThreads(d);
     if ($('#histBtn')) $('#histBtn').onclick = () => toggleHistory(d);
     wireOwnActions(d, box);
   }
@@ -863,7 +891,7 @@ async function adminView() {
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
   let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
   // Статистика оплат: публикации и проверки
-  const KIND = { post: 'Публикация', verify: 'Проверка' };
+  const KIND = { post: 'Публикация', verify: 'Проверка', threads: 'Бейдж Threads' };
   const PST = { confirmed: ['оплачено', 'ok'], refunded: ['возврат', 'bad'], canceled: ['отменено', 'off'], authorized: ['резерв', 'wait'], new: ['не оплачено', 'off'] };
   api('/admin/payments').then((r) => {
     const P = r.periods;
@@ -872,7 +900,7 @@ async function adminView() {
     $('#admPay').innerHTML = `${r.on ? '' : '<p class="adm-state">Эквайринг не подключён — нет ключей Т-Банка в vnol.env</p>'}
       <div class="ap-grid">${per('today', 'За сутки')}${per('week', 'За 7 дней')}${per('month', 'За 30 дней')}${per('all', 'За всё время')}</div>
       <div class="ap-split">
-        ${['post', 'verify'].map((k) => `<div class="ap-kind"><div><b>${KIND[k]}</b><span>${rub(r.prices[k])} ₽</span></div>
+        ${['post', 'verify', 'threads'].map((k) => `<div class="ap-kind"><div><b>${KIND[k]}</b><span>${rub(r.prices[k])} ₽</span></div>
           <p>${rub(P.all[k].sum)} ₽ · ${P.all[k].n} ${plural(P.all[k].n, 'оплата', 'оплаты', 'оплат')}</p>
           <i class="ap-bar"><u data-w="${P.all.sum ? P.all[k].sum / P.all.sum * 100 : 0}"></u></i></div>`).join('')}
       </div>
@@ -884,7 +912,7 @@ async function adminView() {
       </div>
       <div class="ap-chartbox">
         <div class="adm-chips" id="apTabs"><button class="chip on" data-v="day">По дням · 30 дн</button><button class="chip" data-v="hour">По часам · 48 ч</button><button class="chip" data-v="hod">Время суток · 30 дн</button></div>
-        <div class="ap-legend"><span class="ap-lp">Публикации</span><span class="ap-lv">Проверки</span></div>
+        <div class="ap-legend"><span class="ap-lp">Публикации</span><span class="ap-lv">Проверки</span><span class="ap-lt">Бейджи Threads</span></div>
         <div class="ap-chart" id="apChart"></div>
         <div class="ap-pick" id="apPick"></div>
         <div class="ap-table" id="apTable"></div>
@@ -904,13 +932,13 @@ async function adminView() {
       hour: { list: r.byHour, tick: (d) => dt(d.t).getUTCHours() % 6 === 0 ? String(dt(d.t).getUTCHours()).padStart(2, '0') : '', label: (d) => `${dt(d.t).getUTCDate()} ${MON[dt(d.t).getUTCMonth()]}, ${String(dt(d.t).getUTCHours()).padStart(2, '0')}:00–${String((dt(d.t).getUTCHours() + 1) % 24).padStart(2, '0')}:00` },
       hod: { list: r.hourOfDay, tick: (d) => d.h % 3 === 0 ? String(d.h) : '', label: (d) => `${String(d.h).padStart(2, '0')}:00–${String((d.h + 1) % 24).padStart(2, '0')}:00, за 30 дней` },
     };
-    const pickTxt = (f, d) => `<b>${f.label(d)}</b> · ${rub(d.sum)} ₽ · ${d.n} ${plural(d.n, 'оплата', 'оплаты', 'оплат')}${d.post != null && d.n ? ` <small>(публикации ${rub(d.post)} ₽, проверки ${rub(d.verify)} ₽)</small>` : ''}`;
+    const pickTxt = (f, d) => `<b>${f.label(d)}</b> · ${rub(d.sum)} ₽ · ${d.n} ${plural(d.n, 'оплата', 'оплаты', 'оплат')}${d.post != null && d.n ? ` <small>(публикации ${rub(d.post)} ₽, проверки ${rub(d.verify)} ₽${d.threads ? `, бейджи ${rub(d.threads)} ₽` : ''})</small>` : ''}`;
     const draw = (mode) => {
       const f = fmt[mode], L = f.list, max = Math.max(1, ...L.map((d) => d.sum));
       const tot = L.reduce((a, d) => ({ n: a.n + d.n, sum: a.sum + d.sum }), { n: 0, sum: 0 });
       $('#apChart').innerHTML = L.map((d, i) => {
-        const hp = d.post != null ? d.post / max * 100 : d.sum / max * 100, hv = d.verify != null ? d.verify / max * 100 : 0;
-        return `<div data-i="${i}"><b class="ap-stack"><i class="ap-v" data-h="${hv}"></i><i class="ap-p" data-h="${hp}"></i></b><span>${f.tick(d, i)}</span></div>`;
+        const hp = d.post != null ? d.post / max * 100 : d.sum / max * 100, hv = d.verify != null ? d.verify / max * 100 : 0, ht = d.threads ? d.threads / max * 100 : 0;
+        return `<div data-i="${i}"><b class="ap-stack"><i class="ap-t" data-h="${ht}"></i><i class="ap-v" data-h="${hv}"></i><i class="ap-p" data-h="${hp}"></i></b><span>${f.tick(d, i)}</span></div>`;
       }).join('');
       const best = L.reduce((a, d) => (d.sum > a.sum ? d : a), L[0]);
       const def = `Всего: <b>${rub(tot.sum)} ₽</b> · ${tot.n} ${plural(tot.n, 'оплата', 'оплаты', 'оплат')}${best && best.sum ? ` · пик — ${f.label(best)}, ${rub(best.sum)} ₽` : ''}`;
@@ -1807,6 +1835,16 @@ async function importantView() {
           if (me?.canPost) { toast('Оплата прошла — выкладывай долг'); location.hash = '#/new'; return; }
         }
         toast('Оплата обрабатывается — обнови страницу через минуту');
+      })();
+    } else if (q === 'threads') {
+      // ждём вебхук банка и перерисовываем долг с бейджем
+      (async () => {
+        const id = Number((location.pathname.match(/^\/d\/(\d+)/) || [])[1]);
+        for (let i = 0; i < 10 && id; i++) {
+          await new Promise((r) => setTimeout(r, i ? 2000 : 900));
+          try { const r = await api('/debts/' + id); if (r.debt.threads != null) { toast('Оплата прошла — бейдж Threads уже на странице'); return renderDebt(r.debt); } } catch {}
+        }
+        toast('Оплата обрабатывается — бейдж появится через минуту');
       })();
     } else setTimeout(() => toast(q === 'ok' ? 'Оплата прошла — долг отправлен на проверку' : 'Оплата не прошла — деньги не списаны'), 700);
   }
