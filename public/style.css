@@ -892,3 +892,18 @@ dialog.edit-dlg[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .ap-lt::before { background: #3b82f6; } .ap-stack .ap-t { background: #3b82f6; }
 .ap-split { grid-template-columns: repeat(3, 1fr); }
 @media (max-width: 560px) { .ap-split { grid-template-columns: 1fr; } }
+/* статистика: насколько долги близки к нулю */
+.pg-bar { display: flex; height: 16px; margin-top: 14px; border-radius: 10px; overflow: hidden; background: #eeede8; }
+.pg-bar i { display: block; height: 100%; width: 0; transition: width .8s ease; }
+.pg1 { background: #dcdbd4; } .pg2 { background: #bfe8cf; } .pg3 { background: #6fcf97; } .pg4 { background: #1fa35b; }
+.pg-legend { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; margin-top: 12px; font-size: 13px; color: var(--muted); }
+.pg-legend span { display: flex; align-items: center; gap: 7px; }
+.pg-legend span > i { flex: 0 0 auto; width: 10px; height: 10px; border-radius: 3px; }
+.pg-legend b { margin-left: auto; color: #141512; }
+.pg-close { display: grid; gap: 6px; margin-top: 16px; }
+.pg-close a { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; padding: 10px 12px; border-radius: 14px; background: #f4f3ef; color: #141512; text-decoration: none; font-size: 14px; }
+.pg-close a span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pg-close a b { font-weight: 600; color: #1fa35b; white-space: nowrap; }
+.pg-mini { grid-column: 1 / -1; display: block; height: 4px; border-radius: 4px; background: rgba(20,21,18,.08); overflow: hidden; }
+.pg-mini u { display: block; height: 100%; width: 0; background: #1fa35b; transition: width .8s ease; }
+@media (max-width: 560px) { .pg-legend { grid-template-columns: 1fr; } }

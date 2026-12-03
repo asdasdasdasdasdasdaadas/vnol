@@ -1181,7 +1181,7 @@ function drawImportant(ctx, debt, W, H, P) {
   const t2 = 'закроем вместе — любая сумма от 10 ₽';
   ctx.fillText(t2, (W - ctx.measureText(t2).width) / 2, H - 100);
 }
-// Карточка статистики: сколько собрали вместе + график за 14 дней
+// Карточка статистики: сколько собрали вместе + насколько долги близки к нулю
 function drawStats(ctx, s, W, H, P) {
   ctx.fillStyle = '#141512'; ctx.font = '500 64px Unbounded'; ctx.fillText('Вместе собрали', P, 560);
   const big = rub(s.raised);
@@ -1199,15 +1199,17 @@ function drawStats(ctx, s, W, H, P) {
     ctx.fillStyle = '#141512'; ctx.font = `600 ${fitFont(ctx, v, 600, 'Unbounded', 72, tw - 80)}px Unbounded`; ctx.fillText(v, x + 40, y + 100);
     ctx.fillStyle = '#6d6e68'; ctx.font = '400 34px Inter'; ctx.fillText(l, x + 40, y + 155);
   });
-  // график
-  y += 270;
-  const days = s.byDay || [], max = Math.max(1, ...days.map((d) => d.sum)), gh = 260, bw = (W - P * 2) / Math.max(1, days.length);
-  days.forEach((d, n) => {
-    const h = d.sum ? Math.max(12, d.sum / max * gh) : 6;
-    ctx.fillStyle = n === days.length - 1 ? '#1fa35b' : 'rgba(31,163,91,.35)';
-    roundRect(ctx, P + n * bw + 6, y + gh - h, bw - 12, h, 10); ctx.fill();
-  });
-  ctx.fillStyle = '#6d6e68'; ctx.font = '400 34px Inter'; ctx.fillText('последние 14 дней', P, y + gh + 60);
+  // насколько открытые долги близки к нулю
+  y += 290;
+  const pr = s.progress || { open: 0 };
+  ctx.fillStyle = '#141512'; ctx.font = '500 46px Unbounded'; ctx.fillText('Близко к нулю', P, y);
+  const parts = [['almost', '#1fa35b', 'почти закрыты'], ['half', '#6fcf97', 'больше половины'], ['started', '#bfe8cf', 'начали собирать'], ['none', '#e6e5df', 'ждут помощи']];
+  let x = P; y += 40;
+  parts.forEach(([k, c]) => { const w = pr.open ? (W - P * 2) * pr[k] / pr.open : 0; if (w > 0) { ctx.fillStyle = c; roundRect(ctx, x, y, Math.max(w, 6), 40, 12); ctx.fill(); x += w; } });
+  y += 100; ctx.font = '400 34px Inter';
+  parts.forEach(([k, c, t], n) => { const cx = P + (n % 2) * ((W - P * 2) / 2), cy = y + Math.floor(n / 2) * 56;
+    ctx.fillStyle = c; ctx.beginPath(); ctx.arc(cx + 12, cy - 11, 12, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#6d6e68'; ctx.fillText(`${t}: ${rub(pr[k] || 0)}`, cx + 36, cy); });
   // низ
   ctx.fillStyle = '#141512'; roundRect(ctx, P, H - 330, W - P * 2, 150, 75); ctx.fill();
   ctx.fillStyle = '#ffffff'; ctx.font = '500 46px Unbounded';
@@ -1293,8 +1295,8 @@ async function statsView() {
   document.title = 'Статистика · в ноль.';
   let s;
   try { s = await api('/stats?full=1'); } catch { view.innerHTML = '<p class="lead center">Не получилось загрузить статистику</p>'; return; }
-  const maxSum = Math.max(1, ...s.byDay.map((d) => d.sum));
-  const weekSum = s.byDay.slice(-7).reduce((a, d) => a + d.sum, 0);
+  const pr = s.progress || { open: 0, none: 0, started: 0, half: 0, almost: 0, left: 0 };
+  const PG = [['almost', 'почти закрыты · 90%+', 'pg4'], ['half', 'больше половины', 'pg3'], ['started', 'начали собирать', 'pg2'], ['none', 'ждут первую помощь', 'pg1']];
   view.innerHTML = `<div class="statpage">
     <div class="stat-top"><div class="section-h">Статистика «в ноль.»</div><span class="online" id="online" hidden><i></i><b>0</b><span>сейчас на сайте</span></span></div>
     <h1 class="big-sum display">Вместе собрали<br><em><span id="raisedNum">0</span>&nbsp;₽</em></h1>
@@ -1313,13 +1315,11 @@ async function statsView() {
     </div>
     <div class="twocol">
       <div class="chartcard">
-        <div class="chart-h"><span class="section-h">Последние 14 дней</span><span class="chart-sum">${rub(weekSum)} ₽ <small>за неделю</small></span></div>
-        <div class="bars">${s.byDay.map((d) => {
-          const [, mo, dd] = d.date.split('-');
-          return `<div class="bcol" title="${Number(dd)} ${MONTHS[Number(mo) - 1]}: ${d.n} ${plural(d.n, 'пожертвование', 'пожертвования', 'пожертвований')}, ${rub(d.sum)} ₽">
-            <i data-h="${d.sum ? Math.max(4, d.sum / maxSum * 100) : 0}"></i><span>${Number(dd)}</span></div>`;
-        }).join('')}</div>
-        <div class="chart-foot">сегодня: <b>${rub(s.byDay[13].sum)} ₽</b> · ${s.byDay[13].n} ${plural(s.byDay[13].n, 'пожертвование', 'пожертвования', 'пожертвований')}</div>
+        <div class="chart-h"><span class="section-h">Насколько долги близки к нулю</span><span class="chart-sum">${rub(pr.open)} <small>${plural(pr.open, 'открытый', 'открытых', 'открытых')}</small></span></div>
+        <div class="pg-bar">${PG.map(([k, , c]) => `<i class="${c}" data-w="${pr.open ? pr[k] / pr.open * 100 : 0}"></i>`).join('')}</div>
+        <div class="pg-legend">${PG.map(([k, t, c]) => `<span><i class="${c}"></i>${t}<b>${rub(pr[k])}</b></span>`).join('')}</div>
+        ${s.closest.length ? `<div class="pg-close"><span class="section-h">Ближе всего к нулю</span>${s.closest.map((d) => `<a href="#/d/${Number(d.id)}"><span>${esc(d.title)}</span><b>осталось ${rub(d.left)} ₽</b><i class="pg-mini"><u data-w="${Math.min(100, d.paid / d.amount * 100).toFixed(1)}"></u></i></a>`).join('')}</div>` : ''}
+        <div class="chart-foot">до нуля всем открытым долгам осталось <b>${rub(pr.left)} ₽</b></div>
       </div>
       <div class="chartcard">
         <div class="section-h">Последние пожертвования</div>
@@ -1335,7 +1335,7 @@ async function statsView() {
   api('/online').then((r) => paintOnline(r.online)).catch(() => {});
   countUp($('#donNum'), s.donations);
   requestAnimationFrame(() => requestAnimationFrame(() => {
-    view.querySelectorAll('.bars i').forEach((i) => { i.style.height = i.dataset.h + '%'; });
+    view.querySelectorAll('.pg-bar i, .pg-mini u').forEach((i) => { i.style.width = i.dataset.w + '%'; });
     const fg = view.querySelector('.vs-fg'); if (fg) fg.setAttribute('stroke-dasharray', `${(s.verifiedPct / 100 * 326.7).toFixed(1)} 327`);
   }));
 }

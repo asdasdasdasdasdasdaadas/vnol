@@ -1656,10 +1656,16 @@ function fullStats() {
   });
   const recent = db.prepare(`SELECT p.amount, p.created_at, d.id AS debt_id, d.title FROM payments p JOIN debts d ON d.id = p.debt_id AND d.hidden = 0
     ORDER BY p.id DESC LIMIT 6`).all();
+  // насколько открытые долги близки к нулю (без динамики по дням)
+  const OPENV = 'paid < amount AND hidden = 0 AND card IS NOT NULL';
+  const progress = one(`SELECT COUNT(*) AS open, COALESCE(SUM(paid = 0), 0) AS none, COALESCE(SUM(paid > 0 AND paid * 2 < amount), 0) AS started,
+      COALESCE(SUM(paid * 2 >= amount AND paid * 10 < amount * 9), 0) AS half, COALESCE(SUM(paid * 10 >= amount * 9), 0) AS almost,
+      COALESCE(SUM(amount - paid), 0) AS left FROM debts WHERE ${OPENV}`);
+  const closest = db.prepare(`SELECT id, title, amount, paid, amount - paid AS left FROM debts WHERE ${OPENV} AND paid > 0 ORDER BY (amount - paid) ASC, id LIMIT 3`).all();
   // доля проверенных администрацией историй среди видимых
   const ver = one('SELECT COUNT(*) AS n, COALESCE(SUM(verified_at IS NOT NULL), 0) AS v FROM debts WHERE hidden = 0 AND card IS NOT NULL');
   return { donations: tot.n, raised: tot.sum, biggest: tot.max, avg: tot.n ? Math.round(tot.sum / tot.n) : 0, helpers,
-    debts: debts.n, debtsClosed: debts.closed, today, byDay, recent, now,
+    debts: debts.n, debtsClosed: debts.closed, today, byDay, recent, now, progress, closest,
     verified: ver.v, verifiable: ver.n, verifiedPct: ver.n ? Math.round(ver.v / ver.n * 100) : 0 };
 }
 
