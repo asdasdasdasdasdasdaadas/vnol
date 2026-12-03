@@ -217,6 +217,17 @@ $DOMAIN {
 		}
 	}
 }
+
+# vnol-http-verify — файлы подтверждения домена по http, остальное на https
+http://$DOMAIN {
+	@verify path_regexp ^/(mailru-domain|yandex_|google)[A-Za-z0-9_-]*\.html\$
+	handle @verify {
+		reverse_proxy 127.0.0.1:$PORT
+	}
+	handle {
+		redir https://{host}{uri} permanent
+	}
+}
 EOF
 } > $CADDYFILE
 caddy fmt --overwrite $CADDYFILE >/dev/null 2>&1 || true

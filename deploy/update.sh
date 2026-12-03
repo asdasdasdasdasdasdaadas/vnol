@@ -32,6 +32,32 @@ if [[ -f $CADDYFILE ]] && grep -q "# managed-by-vnol" $CADDYFILE && grep -qE "ma
   else echo "Caddyfile не прошёл проверку — смотри $CADDYFILE" >&2; fi
 fi
 
+# Caddy: файлы подтверждения домена (Mail.ru, Яндекс, Google) отдаём по http без редиректа на https —
+# проверяющие роботы не ходят по 308. Остальной http по-прежнему уходит на https (один раз, только наш Caddyfile)
+if [[ -f $CADDYFILE ]] && grep -q "# managed-by-vnol" $CADDYFILE && ! grep -q "# vnol-http-verify" $CADDYFILE; then
+  DOM=$(grep -E '^[a-z0-9][a-z0-9.-]*\.[a-z]{2,}[[:space:]]*\{' $CADDYFILE | grep -v '^www\.' | head -1 | awk '{print $1}')
+  PRT=$(grep -oE 'reverse_proxy[[:space:]]+127\.0\.0\.1:[0-9]+' $CADDYFILE | head -1 | grep -oE '[0-9]+$')
+  if [[ -n $DOM && -n $PRT ]]; then
+    echo "▸ Caddy: файлы подтверждения домена по http без редиректа…"
+    BAK="$CADDYFILE.bak.$(date +%s)"; cp $CADDYFILE "$BAK"
+    cat >> $CADDYFILE <<CADDY
+
+# vnol-http-verify — файлы подтверждения домена по http, остальное на https
+http://$DOM {
+	@verify path_regexp ^/(mailru-domain|yandex_|google)[A-Za-z0-9_-]*\.html\$
+	handle @verify {
+		reverse_proxy 127.0.0.1:$PRT
+	}
+	handle {
+		redir https://{host}{uri} permanent
+	}
+}
+CADDY
+    if caddy validate --config $CADDYFILE --adapter caddyfile >/dev/null 2>&1; then systemctl reload caddy
+    else echo "Caddyfile не прошёл проверку — вернул как было ($BAK)" >&2; cp "$BAK" $CADDYFILE; fi
+  else echo "Не нашёл домен/порт в $CADDYFILE — http-блок для подтверждения домена не добавлен" >&2; fi
+fi
+
 # Т-Банк (эквайринг) работает на сертификате Минцифры — без него сайт не достучится до securepay.tinkoff.ru
 RU_CA=/etc/vnol/ru-ca.pem
 if [[ ! -s $RU_CA ]]; then
