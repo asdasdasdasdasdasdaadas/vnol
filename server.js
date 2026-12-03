@@ -1742,6 +1742,11 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
     const doc = legalPage(p.slice(1), { site: new URL(PUBLIC_URL).host, url: PUBLIC_URL });
     head = seoHead({ title: doc.title, description: doc.description, pathName: p });
     body = `<article class="legal">${doc.html}</article>`;
+  } else if (p === '/mission') {
+    head = seoHead({ title: 'Миссия — в ноль.', pathName: '/mission',
+      description: 'Зачем существует «в ноль.»: чтобы никто не оставался с долгом один на один. Помощь напрямую на карту автора, без процентов, с проверкой чеков, проверенными историями и отчётами о закрытии.' });
+    body = `<section class="seo-pre"><h1 class="page-h display">Миссия «в ноль.»</h1>
+<p class="lead">Чтобы никто не оставался с долгом один на один. Люди помогают друг другу закрыть долги — напрямую на карту автора, без процентов и посредников.</p></section>`;
   } else if (p === '/stats') {
     const st = fullStats();
     head = seoHead({ title: `Статистика — ${rubFmt(st.raised)} ₽ собрано · в ноль.`, pathName: '/stats',
@@ -1766,6 +1771,7 @@ function sitemap(res) {
   const day = (t) => new Date(t).toISOString().slice(0, 10);
   const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts WHERE hidden = 0 AND card IS NOT NULL ORDER BY id DESC LIMIT 45000').all();
   const urls = [`<url><loc>${PUBLIC_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
+    `<url><loc>${PUBLIC_URL}/mission</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>`,
     `<url><loc>${PUBLIC_URL}/stats</loc><changefreq>daily</changefreq><priority>0.6</priority></url>`,
     `<url><loc>${PUBLIC_URL}/offer</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`,
     ...['privacy', 'consent', 'consent-public'].map((k) => `<url><loc>${PUBLIC_URL}/${k}</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`),
