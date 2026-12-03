@@ -873,3 +873,4 @@ dialog.edit-dlg[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .done-form { display: grid; gap: 8px; margin-top: 12px; }
 .done-form textarea.field { min-height: 110px; background: #fff; }
 .done-row .proof { width: 96px; height: 96px; } .done-row .proof img { width: 100%; height: 100%; object-fit: cover; }
+.imp-share { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; margin-top: 10px; }

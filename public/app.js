@@ -233,7 +233,7 @@ function renderDebt(d, path) {
   };
   if ($('#wish')) $('#wish').onkeydown = (e) => { if (e.key === 'Enter') pay(); };
   if ($('#repBtn')) $('#repBtn').onclick = () => openReport(d);
-  if ($('#shareOther')) $('#shareOther').onclick = () => openShare({ kind: 'other', debt: d });
+  if ($('#shareOther')) $('#shareOther').onclick = () => openShare({ kind: d.goal && d.paid < d.amount ? 'important' : 'other', debt: d });
   if ($('#modBtn')) $('#modBtn').onclick = () => moderate(d);
   wireProofs(d, own); wireDone(d, own);
   if ($('#verBadge')) $('#verBadge').onclick = () => toast('Модератор проверил историю, подтверждения и что карта принадлежит автору');
@@ -1054,6 +1054,7 @@ async function drawCard({ kind, amount, debt, stats }) {
   ctx.fillStyle = '#1fa35b'; ctx.beginPath(); ctx.arc(P + lw + 16, 180, 11, 0, Math.PI * 2); ctx.fill();
 
   if (kind === 'stats') return drawStats(ctx, stats, W, H, P);
+  if (kind === 'important') return drawImportant(ctx, debt, W, H, P);
   const left = Math.max(0, debt.amount - debt.paid), closed = left <= 0;
   const helpers = debt.helpers || 0;
   const head = kind === 'other' ? (closed ? 'Этот долг закрыли в ноль' : 'Помоги закрыть долг') : kind === 'own' ? (closed ? 'Мой долг в ноль 🎉' : 'Мне уже помогли') : kind === 'new' ? 'Я выложил свой долг' : closed ? 'Я закрыл чужой долг' : 'Я помог закрыть';
@@ -1093,6 +1094,63 @@ async function drawCard({ kind, amount, debt, stats }) {
   ctx.fillText(cta, (W - cw) / 2, H - 238);
   ctx.fillStyle = '#6d6e68'; ctx.font = '400 40px Inter';
   const t2 = kind === 'other' && !closed ? 'любая сумма от 10 ₽ — уже помощь' : kind === 'own' && !closed ? 'помоги закрыть — любая сумма от 10 ₽' : kind === 'new' ? 'любая сумма от 10 ₽ — уже помощь' : 'помоги и ты — от 10 ₽, без регистрации';
+  ctx.fillText(t2, (W - ctx.measureText(t2).width) / 2, H - 100);
+}
+// Карточка «Важная помощь»: тёмная, розовая — история, которую выбрало сообщество
+function drawImportant(ctx, debt, W, H, P) {
+  const PINK = '#ff7aa8', GREEN = '#4ade80';
+  ctx.fillStyle = '#141512'; ctx.fillRect(0, 0, W, H);
+  const g = ctx.createRadialGradient(W * 0.95, 80, 0, W * 0.95, 80, 1000);
+  g.addColorStop(0, 'rgba(224,69,123,.55)'); g.addColorStop(1, 'rgba(224,69,123,0)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  const g2 = ctx.createRadialGradient(0, H, 0, 0, H, 900);
+  g2.addColorStop(0, 'rgba(74,222,128,.16)'); g2.addColorStop(1, 'rgba(74,222,128,0)');
+  ctx.fillStyle = g2; ctx.fillRect(0, 0, W, H);
+  // логотип
+  ctx.fillStyle = '#ffffff'; ctx.font = '600 60px Unbounded'; ctx.fillText('в ноль', P, 190);
+  const lw = ctx.measureText('в ноль').width;
+  ctx.fillStyle = PINK; ctx.beginPath(); ctx.arc(P + lw + 16, 180, 11, 0, Math.PI * 2); ctx.fill();
+  // плашка
+  const tag = debt.goal ? '♥  ЦЕЛЬ ДНЯ' : '♥  ВАЖНАЯ ПОМОЩЬ';
+  ctx.font = '600 38px Inter'; const tw = ctx.measureText(tag).width + 80;
+  ctx.fillStyle = 'rgba(255,122,168,.18)'; roundRect(ctx, P, 300, tw, 84, 42); ctx.fill();
+  ctx.fillStyle = '#ffb3cd'; ctx.fillText(tag, P + 40, 355);
+  // заголовок
+  const hs = fitFont(ctx, 'Сообщество выбрало', 500, 'Unbounded', 76, W - P * 2);
+  ctx.fillStyle = '#ffffff'; ctx.font = `500 ${hs}px Unbounded`;
+  ctx.fillText('Сообщество выбрало', P, 500);
+  ctx.fillText('эту историю', P, 500 + hs * 1.2);
+  const subT = debt.votes ? `${debt.votes} ${plural(debt.votes, 'голос', 'голоса', 'голосов')} · закрываем вместе` : 'проверено · закрываем вместе';
+  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = `400 ${fitFont(ctx, subT, 400, 'Inter', 44, W - P * 2)}px Inter`;
+  ctx.fillText(subT, P, 500 + hs * 1.2 + 80);
+  // название и история
+  let y = 800;
+  ctx.fillStyle = '#ffffff'; ctx.font = '600 56px Inter';
+  for (const l of wrapLines(ctx, `«${debt.title}»`, W - P * 2, 2)) { ctx.fillText(l, P, y); y += 70; }
+  if (debt.story) {
+    y += 10; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.font = '400 42px Inter';
+    for (const l of wrapLines(ctx, debt.story.replace(/\s+/g, ' '), W - P * 2, 4)) { ctx.fillText(l, P, y); y += 58; }
+  }
+  // осталось
+  const left = Math.max(0, debt.amount - debt.paid);
+  y = Math.max(y + 50, 1120);
+  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = '400 44px Inter'; ctx.fillText('осталось собрать', P, y);
+  const big = rub(left) + ' ₽', size = fitFont(ctx, big, 600, 'Unbounded', 170, W - P * 2);
+  ctx.font = `600 ${size}px Unbounded`; ctx.fillStyle = PINK; ctx.fillText(big, P, y + size + 10);
+  y += size + 80;
+  const pct = Math.min(1, debt.paid / debt.amount);
+  ctx.fillStyle = 'rgba(255,255,255,.14)'; roundRect(ctx, P, y, W - P * 2, 22, 11); ctx.fill();
+  if (pct > 0) { const gr = ctx.createLinearGradient(P, 0, W - P, 0); gr.addColorStop(0, PINK); gr.addColorStop(1, GREEN); ctx.fillStyle = gr; roundRect(ctx, P, y, Math.max(22, (W - P * 2) * pct), 22, 11); ctx.fill(); }
+  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = '400 40px Inter';
+  const got = `собрано ${rub(debt.paid)} из ${rub(debt.amount)} ₽${debt.helpers ? ` · помогли ${debt.helpers}` : ''}`;
+  ctx.font = `400 ${fitFont(ctx, got, 400, 'Inter', 40, W - P * 2)}px Inter`; ctx.fillText(got, P, y + 80);
+  // низ
+  ctx.fillStyle = '#ffffff'; roundRect(ctx, P, H - 330, W - P * 2, 150, 75); ctx.fill();
+  ctx.fillStyle = '#141512'; ctx.font = '500 46px Unbounded';
+  const link = `${SITE}/d/${debt.id}`, cw = ctx.measureText(link).width;
+  ctx.fillText(link, (W - cw) / 2, H - 238);
+  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = '400 40px Inter';
+  const t2 = 'закроем вместе — любая сумма от 10 ₽';
   ctx.fillText(t2, (W - ctx.measureText(t2).width) / 2, H - 100);
 }
 // Карточка статистики: сколько собрали вместе + график за 14 дней
@@ -1136,6 +1194,7 @@ function shareText() {
   const { kind, amount, debt, stats } = shareData;
   if (kind === 'stats') return { text: `На «в ноль.» вместе уже собрали ${rub(stats.raised)} ₽ — ${rub(stats.donations)} ${plural(stats.donations, 'пожертвование', 'пожертвования', 'пожертвований')}, ${rub(stats.debtsClosed)} ${plural(stats.debtsClosed, 'долг закрыт', 'долга закрыто', 'долгов закрыто')} в ноль 💚`, url: `${location.origin}/stats` };
   const url = `${location.origin}/d/${debt.id}`;
+  if (kind === 'important') return { text: `${debt.goal ? 'Цель дня' : 'Важная помощь'} на «в ноль.»: сообщество выбрало историю «${debt.title}» — закрываем её вместе. Осталось ${rub(Math.max(0, debt.amount - debt.paid))} ₽, любая сумма от 10 ₽ 💗`, url };
   const t = kind === 'own' ? (debt.paid >= debt.amount ? `Мой долг закрыт в ноль! Спасибо всем, кто помог 💚`
       : `Мне уже помогли ${debt.helpers || ''} ${plural(debt.helpers || 0, 'человек', 'человека', 'человек')} — собрано ${rub(debt.paid)} ₽ из ${rub(debt.amount)} ₽. Помогите закрыть до конца 🙏`.replace('  ', ' '))
     : kind === 'other' ? (debt.paid >= debt.amount ? `Этот долг закрыли в ноль всем миром 🎉 «${debt.title}»` : `Помогите закрыть долг «${debt.title}» — осталось ${rub(Math.max(0, debt.amount - debt.paid))} ₽. Любая сумма от 10 ₽ 🙏`)
@@ -1145,7 +1204,7 @@ function shareText() {
 }
 async function openShare(data) {
   shareData = data;
-  $('#shareTitle').textContent = data.kind === 'new' ? 'Расскажи друзьям' : data.kind === 'own' ? 'Поделись успехом' : data.kind === 'other' ? 'Расскажи друзьям' : data.kind === 'stats' ? 'Поделись статистикой' : 'Похвастайся';
+  $('#shareTitle').textContent = data.kind === 'new' ? 'Расскажи друзьям' : data.kind === 'own' ? 'Поделись успехом' : data.kind === 'other' || data.kind === 'important' ? 'Расскажи друзьям' : data.kind === 'stats' ? 'Поделись статистикой' : 'Похвастайся';
   $('#shareReason').textContent = data.kind === 'paid' || data.kind === 'stats' ? 'Выложи в сторис — пусть и другие помогут.' : 'Выложи в сторис — так долг закроется быстрее.';
   const canFiles = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.png', { type: 'image/png' })] }));
   $('#shareNative').hidden = !canFiles;
@@ -1705,7 +1764,8 @@ async function importantView() {
       <div class="bar imp-bar"><i data-w="${pct.toFixed(1)}"></i></div>
       <div class="imp-meta"><span>${esc(f.author)}</span><span>${f.helpers ? `${f.helpers} ${plural(f.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : 'будь первым'}</span></div>
       <span class="btn imp-help">Помочь закрыть →</span>
-    </a>` : `<div class="imp-empty"><b>Пока нет проверенных открытых долгов</b><p>Как только авторы пройдут проверку, они появятся здесь.</p></div>`}
+    </a>
+    <button class="btn ghost imp-share" type="button" id="impShare"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Поделиться историей в Threads / Instagram</button>` : `<div class="imp-empty"><b>Пока нет проверенных открытых долгов</b><p>Как только авторы пройдут проверку, они появятся здесь.</p></div>`}
     <div class="imp-how">
       <div><i>1</i><b>Только проверенные</b><span>Модератор проверил документы и карту автора</span></div>
       <div><i>2</i><b>Выбирает сообщество</b><span>У каждого один голос — за самую трудную ситуацию</span></div>
@@ -1723,6 +1783,7 @@ async function importantView() {
     ${r.closed.length ? `<div class="imp-done"><span class="section-h">Уже закрыли вместе</span>${r.closed.map((d) => `<a href="#/d/${d.id}">✓ ${esc(d.title)} · ${rub(d.amount)} ₽</a>`).join('')}</div>` : ''}
   </div>`;
   requestAnimationFrame(() => requestAnimationFrame(() => view.querySelectorAll('.imp-bar i, .imp-mini u').forEach((x) => { x.style.width = x.dataset.w + '%'; })));
+  if ($('#impShare')) $('#impShare').onclick = () => openShare({ kind: 'important', debt: { ...f, goal: r.goal && r.goal.id === f.id ? r.goal : null } });
   if ($('#impLogin')) $('#impLogin').onclick = () => openAuth({ mode: 'login', then: () => importantView() });
   view.querySelectorAll('.imp-vote').forEach((b) => b.onclick = async (e) => {
     e.preventDefault(); e.stopPropagation();
