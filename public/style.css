@@ -1093,3 +1093,12 @@ dialog.edit-dlg[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 .ref-codes { display: flex; flex-wrap: wrap; gap: 8px; }
 .ref-codes .btn { font-size: 13px; padding: 9px 14px; }
 .ref-nets .chip { display: inline-flex; align-items: center; justify-content: center; }
+
+.ap-legend { flex-wrap: wrap; }
+.ap-lw::before, .ap-stack .ap-w { background: #b22e48; }
+.ap-split { grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr)); }
+.ap-kind div { flex-wrap: wrap; gap: 4px; }
+#admTree .adm-chips { margin: 14px 0; flex-wrap: wrap; }
+#admTree .adm-main { overflow-wrap: anywhere; }
+@media (max-width: 560px) { #admTree .adm-debt img { display: none; } }
+#admTree summary { cursor: pointer; font-weight: 600; padding: 8px 0; }

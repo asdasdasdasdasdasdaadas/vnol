@@ -552,6 +552,15 @@ const TBANK = {
   taxation: (process.env.TBANK_TAXATION || '').trim(), // usn_income и т.п. — если подключена онлайн-касса Т-Банка, к платежу прикладывается чек
 };
 const winter = require('./winter')({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logConsent,notify});
+// Unified reporting only. Winter orders never grant rights to publish a debt.
+db.exec(`CREATE TEMP VIEW admin_payments AS
+ SELECT id,kind,amount,status,bank_status,debt_id,user_id,created_at,paid_at FROM promos
+ UNION ALL
+ SELECT id,'winter',${winter.amount},
+   CASE paid WHEN 'pending' THEN 'new' WHEN 'failed' THEN 'canceled'
+     WHEN 'deleted' THEN CASE WHEN paid_at IS NULL THEN 'canceled' ELSE 'confirmed' END ELSE paid END,
+   NULL,NULL,owner,created,paid_at
+ FROM winter_wishes WHERE order_id LIKE 'tree-%'`);
 const VERIFY_ON = !!(TBANK.key && TBANK.password);
 const VERIFY_PRICE = Number(process.env.VERIFY_PRICE) || 99;
 // Платная публикация: вместо помощи чужому долгу можно оплатить публикацию — защита от спама и фейков
@@ -1750,41 +1759,46 @@ async function api(req, res, url) {
     return send(res, 200, { rows, summary: { ...sum, raised: sum.raisedAll, payments: pay.n, raisedDay: pay.day, paymentsDay: pay.dayN || 0, users: users.c, usersDay: users.day || 0 } });
   }
 
+  if (route === 'GET /api/admin/winter') {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    return send(res, 200, winter.admin(url.searchParams));
+  }
+
   // Админка: статистика оплат услуг сайта (публикация, проверка)
   if (route === 'GET /api/admin/payments') {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
     const now = Date.now(), day = 864e5;
     const since = { today: now - day, week: now - 7 * day, month: now - 30 * day, all: 0 };
-    const kinds = ['post', 'verify', 'threads', 'tip'];
+    const kinds = ['post', 'verify', 'threads', 'tip', 'winter'];
     const periods = {};
     for (const [k, t] of Object.entries(since)) {
-      const rows = db.prepare(`SELECT kind, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM promos WHERE status = 'confirmed' AND paid_at > ? GROUP BY kind`).all(t);
+      const rows = db.prepare(`SELECT kind, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at > ? GROUP BY kind`).all(t);
       periods[k] = { n: 0, sum: 0, ...Object.fromEntries(kinds.map((x) => [x, { n: 0, sum: 0 }])) };
       for (const r of rows) { if (periods[k][r.kind]) periods[k][r.kind] = { n: r.n, sum: r.sum / 100 }; periods[k].n += r.n; periods[k].sum += r.sum / 100; }
     }
-    const refunds = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM promos WHERE status = 'refunded'").get();
+    const refunds = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM admin_payments WHERE status = 'refunded'").get();
     // конверсия: сколько начатых оплат доведены до конца (за 30 дней)
-    const funnel = db.prepare("SELECT COUNT(*) AS started, COALESCE(SUM(status IN ('confirmed', 'refunded')), 0) AS paid FROM promos WHERE created_at > ?").get(since.month);
+    const funnel = db.prepare("SELECT COUNT(*) AS started, COALESCE(SUM(status IN ('confirmed', 'refunded')), 0) AS paid FROM admin_payments WHERE created_at > ?").get(since.month);
     const unusedPosts = db.prepare('SELECT COUNT(*) AS n FROM fees WHERE promo_id IS NOT NULL AND used_by_debt IS NULL').get().n;
     const pendingVerify = db.prepare("SELECT COUNT(*) AS n FROM debts WHERE verify_state = 'pending'").get().n;
     // ряды для графиков по московскому времени: 30 дней, 48 часов, распределение по часам суток (30 дней)
     const msk = 3 * 36e5, hour = 36e5;
     const series = (unit, count) => {
       const cur = Math.floor((now + msk) / unit), from = (cur - count + 1) * unit - msk;
-      const rows = db.prepare("SELECT CAST((paid_at + ?) / ? AS INTEGER) AS b, kind, COUNT(*) AS n, SUM(amount) AS sum FROM promos WHERE status = 'confirmed' AND paid_at >= ? GROUP BY b, kind").all(msk, unit, from);
+      const rows = db.prepare("SELECT CAST((paid_at + ?) / ? AS INTEGER) AS b, kind, COUNT(*) AS n, SUM(amount) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at >= ? GROUP BY b, kind").all(msk, unit, from);
       return Array.from({ length: count }, (_, i) => {
-        const b = cur - count + 1 + i, o = { t: b * unit, n: 0, sum: 0, post: 0, verify: 0, threads: 0, tip: 0 };
+        const b = cur - count + 1 + i, o = { t: b * unit, n: 0, sum: 0, post: 0, verify: 0, threads: 0, tip: 0, winter: 0 };
         for (const r of rows) if (r.b === b) { o.n += r.n; o.sum += r.sum / 100; if (r.kind in o) o[r.kind] += r.sum / 100; }
         return o;
       });
     };
     const byDay = series(day, 30), byHour = series(hour, 48);
-    const hr = db.prepare("SELECT CAST(((paid_at + ?) % ?) / ? AS INTEGER) AS h, COUNT(*) AS n, SUM(amount) AS sum FROM promos WHERE status = 'confirmed' AND paid_at >= ? GROUP BY h").all(msk, day, hour, since.month);
+    const hr = db.prepare("SELECT CAST(((paid_at + ?) % ?) / ? AS INTEGER) AS h, COUNT(*) AS n, SUM(amount) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at >= ? GROUP BY h").all(msk, day, hour, since.month);
     const hourOfDay = Array.from({ length: 24 }, (_, h) => { const r = hr.find((x) => x.h === h); return { h, n: r ? r.n : 0, sum: r ? r.sum / 100 : 0 }; });
-    const recent = db.prepare(`SELECT id, kind, amount / 100 AS amount, status, bank_status, debt_id, user_id, created_at, paid_at FROM promos
+    const recent = db.prepare(`SELECT id, kind, amount / 100 AS amount, status, bank_status, debt_id, user_id, created_at, paid_at FROM admin_payments
       WHERE status != 'new' OR created_at > ? ORDER BY COALESCE(paid_at, created_at) DESC LIMIT 30`).all(now - day);
     return send(res, 200, { periods, refunds: { n: refunds.n, sum: refunds.sum / 100 }, funnel, unusedPosts, pendingVerify, byDay, byHour, hourOfDay, recent,
-      prices: { post: PUBLISH_PRICE, verify: VERIFY_PRICE, threads: THREADS_PRICE, tip: null }, on: VERIFY_ON, paidPost: PAID_POST, now });
+      prices: { post: PUBLISH_PRICE, verify: VERIFY_PRICE, threads: THREADS_PRICE, tip: null, winter: winter.amount / 100 }, on: VERIFY_ON, paidPost: PAID_POST, now });
   }
 
   // Админка: очередь оплаченных проверок

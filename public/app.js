@@ -897,6 +897,8 @@ async function adminView() {
     </form>
     <div class="err" id="admErr"></div>
     <div id="admUser"></div>
+    <div class="section-h adm-sec">Ёлка желаний <span class="adm-count" id="admTreeN"></span></div>
+    <section id="admTree" aria-label="Ёлка желаний"></section>
     <div class="section-h adm-sec">Оплаты</div>
     <div class="adm-pay" id="admPay"></div>
     <div class="section-h adm-sec">Проверка долгов <span class="adm-count" id="admVerN"></span></div>
@@ -1033,8 +1035,59 @@ async function adminView() {
   });
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
   let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
-  // Статистика оплат: публикации и проверки
-  const KIND = { post: 'Публикация', verify: 'Проверка', threads: 'Бейдж Threads', tip: 'Чаевые сайту' };
+  // Ёлка желаний
+  const treeBox = $('#admTree');
+  const stages = { waiting: 'Ждут Санту', reserved: 'Забронировано', sent: 'В пути', received: 'Получено' };
+  let treeRequest = 0;
+  async function loadTree(state = '', before = '') {
+    const request = ++treeRequest;
+    const query = new URLSearchParams({ state, before });
+    try {
+      const r = await api('/admin/winter?' + query);
+      if (!treeBox.isConnected || request !== treeRequest) return;
+      const c = r.counts;
+      $('#admTreeN').textContent = c.total;
+      if (!before) {
+        treeBox.innerHTML = `
+          <div class="adm-sum">${Object.entries(stages).map(([key, label]) =>
+            `<div><b>${c[key]}</b><span>${label}</span></div>`).join('')}</div>
+          <div class="ap-facts">
+            <span>Бесплатно <b>${c.free}</b></span>
+            <span>Платных публикаций <b>${c.confirmed}</b></span>
+            <span>${!r.live ? 'Ёлка выключена' : r.payments ? 'Размещение · ' + rub(r.price) + ' ₽' : 'Оплата выключена'}</span>
+            ${r.live ? '<a href="/winter/" target="_blank" rel="noopener">К ёлке ↗</a>' : ''}
+          </div>
+          <details ${state || treeBox.querySelector('details')?.open ? 'open' : ''}>
+          <summary>Список желаний · ${c.total}</summary>
+          <div class="adm-chips">${Object.entries({'':'Все', ...stages}).map(([key,label]) =>
+            `<button class="chip ${key === state ? 'on' : ''}" data-stage="${key}">${label}</button>`).join('')}</div>
+          <div class="adm-list"></div></details>`;
+        treeBox.querySelectorAll('[data-stage]').forEach(b => b.onclick = () => loadTree(b.dataset.stage));
+      }
+      const list = treeBox.querySelector('.adm-list');
+      list.querySelector('button')?.remove();
+      list.insertAdjacentHTML('beforeend', r.wishes.map(w => `
+        <div class="adm-debt">
+          <img width="32" height="32" alt="" src="/winter/charms/${w.charm}.webp">
+          <div class="adm-main">
+            <a class="adm-t" href="/winter/#wish-${w.id}" target="_blank" rel="noopener">№${w.id} · ${esc(w.title)}</a>
+            <div class="adm-who">${esc(w.name)} · ${esc(w.city)} · пользователь #${w.owner}</div>
+            <div class="adm-meta"><b>${stages[w.state]}</b><span>${w.paid === 'free' ? 'Бесплатно' : rub(r.price) + ' ₽'} · ${day(w.paid_at || w.created)}</span></div>
+          </div>
+        </div>`).join('') || '<p class="adm-state">Желаний пока нет</p>');
+      if (r.more) {
+        const more = document.createElement('button');
+        more.className = 'btn ghost';
+        more.textContent = 'Показать ещё';
+        more.onclick = () => loadTree(state, r.wishes.at(-1).id);
+        list.append(more);
+      }
+    } catch (err) {
+      if (request === treeRequest) treeBox.textContent = err.message;
+    }
+  }
+  loadTree();
+  const KIND = { post: 'Публикация', verify: 'Проверка', threads: 'Бейдж Threads', tip: 'Чаевые сайту', winter: 'Ёлка желаний' };
   const PST = { confirmed: ['оплачено', 'ok'], refunded: ['возврат', 'bad'], canceled: ['отменено', 'off'], authorized: ['резерв', 'wait'], new: ['не оплачено', 'off'] };
   api('/admin/payments').then((r) => {
     const P = r.periods;
@@ -1043,7 +1096,7 @@ async function adminView() {
     $('#admPay').innerHTML = `${r.on ? '' : '<p class="adm-state">Эквайринг не подключён — нет ключей Т-Банка в vnol.env</p>'}
       <div class="ap-grid">${per('today', 'За сутки')}${per('week', 'За 7 дней')}${per('month', 'За 30 дней')}${per('all', 'За всё время')}</div>
       <div class="ap-split">
-        ${['post', 'verify', 'threads', 'tip'].map((k) => `<div class="ap-kind"><div><b>${KIND[k]}</b><span>${r.prices[k] ? `${rub(r.prices[k])} ₽` : 'по желанию'}</span></div>
+        ${['post', 'verify', 'threads', 'tip', 'winter'].map((k) => `<div class="ap-kind"><div><b>${KIND[k]}</b><span>${r.prices[k] ? `${rub(r.prices[k])} ₽` : 'по желанию'}</span></div>
           <p>${rub(P.all[k].sum)} ₽ · ${P.all[k].n} ${plural(P.all[k].n, 'оплата', 'оплаты', 'оплат')}</p>
           <i class="ap-bar"><u data-w="${P.all.sum ? P.all[k].sum / P.all.sum * 100 : 0}"></u></i></div>`).join('')}
       </div>
@@ -1055,14 +1108,14 @@ async function adminView() {
       </div>
       <div class="ap-chartbox">
         <div class="adm-chips" id="apTabs"><button class="chip on" data-v="day">По дням · 30 дн</button><button class="chip" data-v="hour">По часам · 48 ч</button><button class="chip" data-v="hod">Время суток · 30 дн</button></div>
-        <div class="ap-legend"><span class="ap-lp">Публикации</span><span class="ap-lv">Проверки</span><span class="ap-lt">Бейджи Threads</span><span class="ap-lg">Чаевые</span></div>
+        <div class="ap-legend"><span class="ap-lp">Публикации</span><span class="ap-lv">Проверки</span><span class="ap-lt">Бейджи Threads</span><span class="ap-lg">Чаевые</span><span class="ap-lw">Ёлка</span></div>
         <div class="ap-chart" id="apChart"></div>
         <div class="ap-pick" id="apPick"></div>
         <div class="ap-table" id="apTable"></div>
       </div>
       <div class="ap-list">${r.recent.length ? r.recent.map((p) => `<div class="ap-row">
           <span class="ap-st ${(PST[p.status] || ['', ''])[1]}">${(PST[p.status] || [p.status])[0]}</span>
-          <b>${KIND[p.kind] || esc(p.kind)}</b>${p.debt_id ? ` <a href="#/d/${p.debt_id}">№${p.debt_id}</a>` : ''}
+          <b>${KIND[p.kind] || esc(p.kind)}</b>${p.kind === 'winter' ? ` №${p.id}` : ''}${p.debt_id ? ` <a href="#/d/${p.debt_id}">№${p.debt_id}</a>` : ''}
           <span class="ap-u">${p.user_id ? `пользователь #${p.user_id}` : 'гость'}</span>
           <span class="ap-sum">${rub(p.amount)} ₽</span>
           <time>${ago(r.now - (p.paid_at || p.created_at))}</time></div>`).join('') : '<p class="adm-state">Оплат пока нет</p>'}</div>`;
@@ -1075,13 +1128,13 @@ async function adminView() {
       hour: { list: r.byHour, tick: (d) => dt(d.t).getUTCHours() % 6 === 0 ? String(dt(d.t).getUTCHours()).padStart(2, '0') : '', label: (d) => `${dt(d.t).getUTCDate()} ${MON[dt(d.t).getUTCMonth()]}, ${String(dt(d.t).getUTCHours()).padStart(2, '0')}:00–${String((dt(d.t).getUTCHours() + 1) % 24).padStart(2, '0')}:00` },
       hod: { list: r.hourOfDay, tick: (d) => d.h % 3 === 0 ? String(d.h) : '', label: (d) => `${String(d.h).padStart(2, '0')}:00–${String((d.h + 1) % 24).padStart(2, '0')}:00, за 30 дней` },
     };
-    const pickTxt = (f, d) => `<b>${f.label(d)}</b> · ${rub(d.sum)} ₽ · ${d.n} ${plural(d.n, 'оплата', 'оплаты', 'оплат')}${d.post != null && d.n ? ` <small>(публикации ${rub(d.post)} ₽, проверки ${rub(d.verify)} ₽${d.threads ? `, бейджи ${rub(d.threads)} ₽` : ''}${d.tip ? `, чаевые ${rub(d.tip)} ₽` : ''})</small>` : ''}`;
+    const pickTxt = (f, d) => `<b>${f.label(d)}</b> · ${rub(d.sum)} ₽ · ${d.n} ${plural(d.n, 'оплата', 'оплаты', 'оплат')}${d.post != null && d.n ? ` <small>(публикации ${rub(d.post)} ₽, проверки ${rub(d.verify)} ₽${d.threads ? `, бейджи ${rub(d.threads)} ₽` : ''}${d.tip ? `, чаевые ${rub(d.tip)} ₽` : ''}${d.winter ? `, ёлка ${rub(d.winter)} ₽` : ''})</small>` : ''}`;
     const draw = (mode) => {
       const f = fmt[mode], L = f.list, max = Math.max(1, ...L.map((d) => d.sum));
       const tot = L.reduce((a, d) => ({ n: a.n + d.n, sum: a.sum + d.sum }), { n: 0, sum: 0 });
       $('#apChart').innerHTML = L.map((d, i) => {
         const hp = d.post != null ? d.post / max * 100 : d.sum / max * 100, hv = d.verify != null ? d.verify / max * 100 : 0, ht = d.threads ? d.threads / max * 100 : 0, hg = d.tip ? d.tip / max * 100 : 0;
-        return `<div data-i="${i}"><b class="ap-stack"><i class="ap-g" data-h="${hg}"></i><i class="ap-t" data-h="${ht}"></i><i class="ap-v" data-h="${hv}"></i><i class="ap-p" data-h="${hp}"></i></b><span>${f.tick(d, i)}</span></div>`;
+        return `<div data-i="${i}"><b class="ap-stack"><i class="ap-w" data-h="${(d.winter || 0) / max * 100}"></i><i class="ap-g" data-h="${hg}"></i><i class="ap-t" data-h="${ht}"></i><i class="ap-v" data-h="${hv}"></i><i class="ap-p" data-h="${hp}"></i></b><span>${f.tick(d, i)}</span></div>`;
       }).join('');
       const best = L.reduce((a, d) => (d.sum > a.sum ? d : a), L[0]);
       const def = `Всего: <b>${rub(tot.sum)} ₽</b> · ${tot.n} ${plural(tot.n, 'оплата', 'оплаты', 'оплат')}${best && best.sum ? ` · пик — ${f.label(best)}, ${rub(best.sum)} ₽` : ''}`;
@@ -1100,7 +1153,7 @@ async function adminView() {
       $('#apTabs').querySelectorAll('.chip').forEach((x) => x.classList.toggle('on', x === b)); draw(b.dataset.v);
     });
     draw('day');
-  }).catch(() => {});
+  }).catch(err => { if ($('#admPay')) $('#admPay').textContent = err.message; });
   // Оплаченные проверки: одобрить (галочка) или отклонить (с причиной и автовозвратом)
   const REASONS = ['Документы не читаются', 'Документы не подтверждают долг', 'Сумма не совпадает с документами', 'Имя в документах не совпадает', 'Похоже на подделку'];
   const loadVerify = async () => {

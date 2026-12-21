@@ -23,7 +23,7 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  const temp=http.createServer(),port=await listen(temp);
  await new Promise(resolve=>temp.close(resolve));
  const origin='http://'+host+':'+port;
- const app=spawn(process.execPath,['server.js'],{env:{PATH:process.env.PATH,HOST:host,PORT:port,DB_FILE:':memory:',INDEXNOW:'0',NO_DEMO:'1',WINTER_LIVE:'1',WINTER_PAYMENTS:'1',WINTER_PREVIEW:'0',TG_BOT_TOKEN:'',TG_CHAT_ID:'',PUBLIC_URL:origin,TBANK_API:'http://'+host+':'+bankPort,TBANK_TERMINAL_KEY:'test',TBANK_PASSWORD:'secret',TBANK_TAXATION:'usn_income'},stdio:['ignore','pipe','inherit']});
+ const app=spawn(process.execPath,['server.js'],{env:{PATH:process.env.PATH,HOST:host,PORT:port,DB_FILE:':memory:',INDEXNOW:'0',NO_DEMO:'1',ADMIN_EMAILS:'winter@example.org',WINTER_LIVE:'1',WINTER_PAYMENTS:'1',WINTER_PREVIEW:'0',TG_BOT_TOKEN:'',TG_CHAT_ID:'',PUBLIC_URL:origin,TBANK_API:'http://'+host+':'+bankPort,TBANK_TERMINAL_KEY:'test',TBANK_PASSWORD:'secret',TBANK_TAXATION:'usn_income'},stdio:['ignore','pipe','inherit']});
  t.after(()=>app.kill());
  await Promise.race([once(app.stdout,'data'),once(app,'exit').then(()=>{throw Error('server failed')})]);
  function client(){
@@ -50,6 +50,10 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  const password='test-account-2026';
  await owner('register',{name:'Мария',email:'winter@example.org',password,adult:true,consent:true});
  await owner('winter/pay',{...draft,urls:['https://example.org']},400);
+ const report=()=>owner('admin/payments');
+ const tree=()=>owner('admin/winter');
+ await guest('admin/winter',undefined,404);
+ assert.equal((await tree()).counts.total,0);
  const racers=[client(),client()];
  assert.equal((await guest()).free,true);
  await guest('winter/free',draft,401);
@@ -65,6 +69,10 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  assert.equal(init,undefined);
  const first=(await guest()).wishes;
  assert.equal(first.length,1);
+ assert.equal((await tree()).counts.free,1);
+ assert.equal((await report()).funnel.started,0);
+ assert.equal((await report()).periods.all.sum,0);
+ await racers[0]('admin/winter',undefined,404);
  await guest('winter/'+first[0].id+'/reserve',{carrier:'Ozon'});
  await guest('winter/'+first[0].id+'/release',{});
  assert.equal((await owner()).free,false);
@@ -87,20 +95,38 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  const base='winter/'+list[0].id+'/';
  assert.equal(list[0].charm,5);
  await owner(base+'reserve',{carrier:'Ozon'},409);
+ const payments=await report();
+ for(const period of Object.values(payments.periods)){
+  assert.deepEqual(period.winter,{n:1,sum:199});
+  assert.equal(period.sum,199);
+ }
+ assert.equal(payments.byDay.reduce((n,d)=>n+d.winter,0),199);
+ assert.equal(payments.byHour.reduce((n,d)=>n+d.winter,0),199);
+ assert.equal(payments.recent[0].kind,'winter');
+ assert.equal((await tree()).counts.confirmed,1);
  await guest(base+'reserve',{carrier:'Ozon'});
+ assert.equal((await tree()).counts.reserved,1);
+ assert.equal((await owner('admin/winter?state=waiting')).wishes.length,0);
+ assert.doesNotMatch(JSON.stringify(await tree()),/only-santa/);
  await stranger(base+'reserve',{carrier:'Ozon'},409);
  assert.equal((await guest()).wishes[0].gift.address,'only-santa');
  assert.doesNotMatch(JSON.stringify(await stranger()),/only-santa/);
  await guest('register',{name:'Санта',email:'winter-santa@example.org',password,adult:true,consent:true});
  assert.equal((await guest()).wishes[0].gift.address,'only-santa');
  await guest(base+'ship',{file:Buffer.from('%PDF-test').toString('base64'),tracking:'tracking-private'});
+ assert.equal((await tree()).counts.sent,1);
+ assert.doesNotMatch(JSON.stringify(await tree()),/tracking-private|only-santa|%PDF/);
  await stranger(base+'proof',undefined,403);
  assert.equal(await owner(base+'proof'),'%PDF-test');
  assert.doesNotMatch(JSON.stringify(await stranger()),/tracking-private/);
  await owner(base+'receive',{});
  assert.equal((await guest()).wishes[0].state,'received');
  await owner(base+'proof',undefined,403);
+ assert.equal((await tree()).counts.received,1);
  await guest('pay/tbank',hook('REFUNDED'));
+ assert.equal((await tree()).counts.total,0);
+ assert.equal((await report()).periods.all.sum,0);
+ assert.deepEqual((await report()).refunds,{n:1,sum:199});
  await guest('pay/tbank',hook('CONFIRMED'));
  assert.equal((await guest()).wishes.length,0);
  await owner('winter/pay',draft);
@@ -110,6 +136,11 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  status='CONFIRMED';
  await owner('winter/status',{});
  assert.equal((await guest()).wishes.length,1);
+ assert.deepEqual((await report()).funnel,{started:3,paid:2});
  await owner('account/delete',{password});
  assert.equal((await guest()).wishes.length,0);
+ const replacement=client();
+ await replacement('register',{name:'Админ',email:'winter@example.org',password,adult:true,consent:true});
+ assert.equal((await replacement('admin/payments')).periods.all.winter.sum,199);
+ assert.equal((await replacement('admin/winter')).counts.total,0);
 });

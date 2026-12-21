@@ -30,6 +30,13 @@ module.exports=function winter({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logCon
  CREATE INDEX IF NOT EXISTS winter_expiry ON winter_wishes(expires) WHERE state='reserved';
  CREATE UNIQUE INDEX IF NOT EXISTS winter_active ON winter_wishes(owner) WHERE paid IN ('pending','confirmed');
  CREATE UNIQUE INDEX IF NOT EXISTS winter_free ON winter_wishes(paid) WHERE paid='free';`);
+ // Older versions stored only the order date. Use it for historical reporting.
+ if(!db.prepare('PRAGMA table_info(winter_wishes)').all().some(c=>c.name==='paid_at')){
+  tx(()=>{
+   db.exec("ALTER TABLE winter_wishes ADD COLUMN paid_at INTEGER");
+   db.exec("UPDATE winter_wishes SET paid_at=created WHERE paid IN ('confirmed','refunded')");
+  });
+ }
  const get=id=>db.prepare('SELECT * FROM winter_wishes WHERE id=?').get(id);
  const active=uid=>db.prepare("SELECT id,paid,checkout,payment_id FROM winter_wishes WHERE owner=? AND paid IN ('pending','confirmed','free')").get(uid);
  // The unique order reference survives account erasure, so the first place cannot reopen.
@@ -43,27 +50,49 @@ module.exports=function winter({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logCon
   const full=Number(n.Amount)===amount;
   if(!full&&!['PARTIAL_REFUNDED','PARTIAL_REVERSED'].includes(n.Status))return false;
   if(n.Status==='CONFIRMED'&&n.Success===true&&full){
-   if(row.paid==='pending')db.prepare("UPDATE winter_wishes SET paid='confirmed',checkout=NULL WHERE id=?").run(row.id);
+   if(row.paid==='pending')db.prepare("UPDATE winter_wishes SET paid='confirmed',paid_at=?,checkout=NULL WHERE id=?").run(Date.now(),row.id);
    else if(row.paid!=='confirmed')notify('Ёлка · проверьте позднюю оплату '+row.id);
   }else if(['REFUNDED','REVERSED'].includes(n.Status)&&full){
-   db.prepare("UPDATE winter_wishes SET paid='refunded',checkout=NULL,pickup='{}',proof=NULL,tracking=NULL WHERE id=?").run(row.id);
+   db.prepare("UPDATE winter_wishes SET paid=CASE WHEN paid_at IS NULL AND ?='REVERSED' THEN 'failed' ELSE 'refunded' END,checkout=NULL,pickup='{}',proof=NULL,tracking=NULL WHERE id=? AND paid!='refunded'").run(n.Status,row.id);
   }else if(['CANCELED','DEADLINE_EXPIRED','REJECTED'].includes(n.Status)&&row.paid==='pending'){
    db.prepare("UPDATE winter_wishes SET paid='failed',checkout=NULL,pickup='{}' WHERE id=?").run(row.id);
   }else if(n.Status==='CONFIRMED')return false;
   return true;
  }
  function erase(uid){
-  db.prepare("UPDATE winter_wishes SET paid='deleted',info='{}',pickup='{}',checkout=NULL,proof=NULL,tracking=NULL WHERE owner=?").run(uid);
+  db.prepare("UPDATE winter_wishes SET paid=CASE WHEN paid='refunded' THEN paid ELSE 'deleted' END,info='{}',pickup='{}',checkout=NULL,proof=NULL,tracking=NULL WHERE owner=?").run(uid);
   db.prepare("UPDATE winter_wishes SET santa=NULL,carrier=NULL,expires=NULL,state='waiting' WHERE santa=? AND state='reserved'").run('u'+uid);
   db.prepare("UPDATE winter_wishes SET santa=NULL,tracking=NULL,proof=NULL,state=CASE WHEN state='sent' THEN 'waiting' ELSE state END WHERE santa=?").run('u'+uid);
+ }
+ function expire(now){
+  db.prepare("UPDATE winter_wishes SET paid='failed',pickup='{}' WHERE paid='pending' AND payment_id IS NULL AND created<?").run(now-120000);
+  db.prepare("UPDATE winter_wishes SET santa=NULL,carrier=NULL,expires=NULL,state='waiting' WHERE state='reserved' AND expires<=?").run(now);
+ }
+ function admin(params){
+  expire(Date.now());
+  const counts={waiting:0,reserved:0,sent:0,received:0,total:0,free:0,confirmed:0};
+  for(const row of db.prepare("SELECT state,paid,COUNT(*) n FROM winter_wishes WHERE paid IN ('free','confirmed') GROUP BY state,paid").all()){
+   counts[row.state]+=row.n;
+   counts[row.paid]+=row.n;
+   counts.total+=row.n;
+  }
+  const state=params.get('state');
+  const filter=['waiting','reserved','sent','received'].includes(state)?state:'';
+  const before=Number(params.get('before'))||Number.MAX_SAFE_INTEGER;
+  const rows=db.prepare(`SELECT id,owner,info,state,paid,created,paid_at FROM winter_wishes
+    WHERE paid IN ('free','confirmed') AND id<? AND (?='' OR state=?) ORDER BY id DESC LIMIT 21`).all(before,filter,filter);
+  const wishes=rows.slice(0,20).map(({info,...row})=>{
+   const {name,city,title,charm}=JSON.parse(info);
+   return {...row,name,city,title,charm};
+  });
+  return {counts,wishes,more:rows.length>20,live:enabled(),payments:enabled()&&payments(),price:amount/100};
  }
  async function api(req,res,path,b,user,guest){
   const fail=(status,error)=>send(res,status,{error}), ok=data=>send(res,200,data);
   if(!enabled())return fail(404,'Ёлка выключена');
   const actor=user?'u'+user.id:guest?'g'+guest:null;
   const now=Date.now();
-  db.prepare("UPDATE winter_wishes SET paid='failed',pickup='{}' WHERE paid='pending' AND payment_id IS NULL AND created<?").run(now-120000);
-  db.prepare("UPDATE winter_wishes SET santa=NULL,carrier=NULL,expires=NULL,state='waiting' WHERE state='reserved' AND expires<=?").run(now);
+  expire(now);
   if(path==='GET /api/winter'){
    const rows=db.prepare("SELECT id,owner,info,state,santa,carrier,expires,tracking FROM winter_wishes WHERE paid IN ('free','confirmed') ORDER BY id DESC").all();
    const wishes=rows.map(r=>{
@@ -148,5 +177,5 @@ module.exports=function winter({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logCon
   }else return fail(409,'Статус изменился или действие недоступно');
   return ok({ok:true});
  }
- return {api,bank,erase,enabled};
+ return {api,bank,erase,enabled,admin,amount};
 };
