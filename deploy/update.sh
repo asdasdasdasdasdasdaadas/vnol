@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # «в ноль.» — обновление на сервере: свежий код из GitHub + перезапуск.
-# Использование: sudo bash /opt/vnol/deploy/update.sh [ветка]
+# Использование: sudo bash /opt/vnol/deploy/update.sh [ветка] [--winter]
 set -Eeuo pipefail
 
 APP=vnol
@@ -87,10 +87,33 @@ if [[ -s $RU_CA ]] && ! grep -q '^NODE_EXTRA_CA_CERTS=' /etc/vnol/vnol.env; then
   echo "NODE_EXTRA_CA_CERTS=$RU_CA" >> /etc/vnol/vnol.env
 fi
 
+if [[ ${2:-} == --winter ]]; then
+  # Старый скрипт передаёт аргументы при перезапуске после загрузки новой версии.
+  node --check "$APP_DIR/winter.js"
+  sudo -u "$APP" env DB_FILE="$DB_FILE" node "$APP_DIR/deploy/backup.js" /var/lib/vnol/backups 14
+  ENV_FILE=/etc/vnol/vnol.env
+  cp -p "$ENV_FILE" "$ENV_FILE.bak.$(date +%s)"
+  TMP_ENV=$(mktemp /etc/vnol/.winter.XXXXXXXX)
+  trap 'rm -f "$TMP_ENV"' EXIT
+  cp -p "$ENV_FILE" "$TMP_ENV"
+  sed -E '/^[[:space:]]*(export[[:space:]]+)?WINTER_(LIVE|PREVIEW|PAYMENTS)[[:space:]]*=/d' "$ENV_FILE" > "$TMP_ENV"
+  printf '\nWINTER_LIVE=1\nWINTER_PREVIEW=0\nWINTER_PAYMENTS=1\n' >> "$TMP_ENV"
+  mv "$TMP_ENV" "$ENV_FILE"
+  trap - EXIT
+fi
+
 echo "▸ Перезапускаю…"
 systemctl restart $APP
 sleep 2
 if curl -fsS "http://127.0.0.1:${PORT:-3000}/api/stats" >/dev/null; then
+  if [[ ${2:-} == --winter ]]; then
+    curl -fsS "http://127.0.0.1:${PORT:-3000}/api/winter" | node -e '
+      const state = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+      if (!Array.isArray(state.wishes)) process.exit(1);
+      console.log("Ёлка открыта на /winter/");
+      if (!state.pay) console.warn("Приём платежей недоступен. Проверьте настройки терминала Т-Банка.");
+    '
+  fi
   echo "Готово: ${VNOL_REV:-}"
 else
   journalctl -u $APP -n 30 --no-pager
