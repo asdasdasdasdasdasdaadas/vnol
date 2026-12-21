@@ -1,0 +1,65 @@
+.sh-wrap {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.sh-wrap [hidden] { display: none !important }
+.sh-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding: 4px;
+  background: #f2ebe1;
+  border-radius: 32px;
+}
+.sh-switch button {
+  min-height: 42px;
+  font: 500 14px Inter, sans-serif;
+  color: var(--muted);
+  border-radius: 28px;
+}
+.sh-switch button[aria-pressed="true"] {
+  color: var(--wine);
+  background: var(--paper);
+  box-shadow: 0 1px 4px #4b30201a;
+}
+.sh-art {
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+.sh-art canvas {
+  display: block;
+  width: min(100%, clamp(140px, 22dvh, 217px));
+  height: auto;
+  aspect-ratio: 9 / 16;
+  border-radius: 15px;
+  background: #27172b;
+  box-shadow: 0 5px 18px #3a141f26;
+}
+.sh-post p {
+  border: 1px solid var(--line);
+  background: #fff;
+  margin: 0 0 12px;
+  padding: 20px;
+  border-radius: 18px;
+  font: 400 16px / 1.5 Inter, sans-serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.sh-actions {
+  width: 100%;
+  display: grid;
+  gap: 9px;
+}
+.sh-actions .btn { width: 100% }
+.sh-caption, .sh-post small {
+  margin: 0;
+  font: 400 12px / 1.4 Inter, sans-serif;
+  text-align: center;
+  display: block;
+  color: var(--muted);
+}
+@media (max-height: 650px) {
+  .sh-wrap, .sh-art { gap: 9px }
+}

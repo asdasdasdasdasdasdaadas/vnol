@@ -1,7 +1,7 @@
 // «в ноль.» — платформа, где люди выкладывают долги, а другие гасят их частями.
 // Без зависимостей: Node 22.5+ (node:http, node:sqlite, node:crypto).
 // Запуск: node server.js  →  http://localhost:3000
-// Деньги сайт не принимает: помощь переводится на карту автора, а засчитывается по PDF-чеку (receipt.js).
+// Помощь переводится напрямую автору. Платные услуги сайта проходят через Т-Банк.
 //
 // Принцип безопасности: браузеру не доверяем ничего. Всё, что можно поменять через
 // консоль (суммы, id, права, статусы), сервер проверяет и считает сам.
@@ -401,6 +401,7 @@ function claimGuest(userId, guestId) {
   tx(() => {
     db.prepare('UPDATE invoices SET user_id = ? WHERE guest_id = ? AND user_id IS NULL').run(userId, guestId);
     db.prepare('UPDATE payments SET user_id = ? WHERE guest_id = ? AND user_id IS NULL').run(userId, guestId);
+    db.prepare("UPDATE winter_wishes SET santa=? WHERE santa=? AND owner<>? AND paid IN ('free','confirmed')").run('u'+userId,'g'+guestId,userId);
     grantFees(userId);
   });
 }
@@ -550,6 +551,7 @@ const TBANK = {
   api: (process.env.TBANK_API || 'https://securepay.tinkoff.ru/v2').replace(/\/$/, ''),
   taxation: (process.env.TBANK_TAXATION || '').trim(), // usn_income и т.п. — если подключена онлайн-касса Т-Банка, к платежу прикладывается чек
 };
+const winter = require('./winter')({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logConsent,notify});
 const VERIFY_ON = !!(TBANK.key && TBANK.password);
 const VERIFY_PRICE = Number(process.env.VERIFY_PRICE) || 99;
 // Платная публикация: вместо помощи чужому долгу можно оплатить публикацию — защита от спама и фейков
@@ -877,15 +879,20 @@ async function api(req, res, url) {
 
   let raw = Buffer.alloc(0);
   if (req.method === 'POST') {
-    try { raw = await readRaw(req, /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/proofs$/.test(url.pathname) ? Math.ceil(MAX_PROOF * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/vdocs$/.test(url.pathname) ? Math.ceil(MAX_VDOC * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
+    try { raw = await readRaw(req, /^\/api\/winter\/\d+\/ship$/.test(url.pathname) ? 4200000 : /^\/api\/debts\/\d{1,12}\/receipt$/.test(url.pathname) ? Math.ceil(MAX_RECEIPT * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/proofs$/.test(url.pathname) ? Math.ceil(MAX_PROOF * 4 / 3) + 4096 : /^\/api\/debts\/\d{1,12}\/vdocs$/.test(url.pathname) ? Math.ceil(MAX_VDOC * 4 / 3) + 4096 : MAX_BODY); } catch (e) { return send(res, e.status || 400, { error: 'Слишком большой запрос' }, { Connection: 'close' }); }
   }
 
   // Уведомления Т-Банка о статусе платежа (HTTP-вебхук): проверяем подпись, отвечаем «OK»
   if (route === 'POST /api/pay/tbank') {
     let n; try { n = JSON.parse(raw.toString('utf8')); } catch { n = null; }
-    const ok = VERIFY_ON && n && typeof n.Token === 'string' && n.TerminalKey === TBANK.key && n.Token.length === 64
+    const ok = VERIFY_ON && n && typeof n.Token === 'string' && n.TerminalKey === TBANK.key && /^[0-9a-f]{64}$/.test(n.Token)
       && crypto.timingSafeEqual(Buffer.from(n.Token), Buffer.from(tbankToken(n)));
     if (!ok) { res.writeHead(403, { 'Content-Type': 'text/plain' }); return res.end('bad token'); }
+    if (String(n.OrderId).startsWith('tree-')) {
+      const handled = winter.bank(n);
+      res.writeHead(handled ? 200 : 409, {'Content-Type':'text/plain'});
+      return res.end(handled ? 'OK' : 'order mismatch');
+    }
     const p = db.prepare('SELECT * FROM promos WHERE order_id = ?').get(String(n.OrderId));
     if (p) {
       const st = String(n.Status);
@@ -945,6 +952,15 @@ async function api(req, res, url) {
   const body = parseJSON(raw);
   const user = currentUser(req);
   const needAuth = () => send(res, 401, { error: 'Нужно войти' });
+
+  if (url.pathname === '/api/winter' || url.pathname.startsWith('/api/winter/')) {
+    let gid = guestIdOf(req);
+    if (!gid && route==='GET /api/winter') {
+      gid=crypto.randomBytes(16).toString('hex');
+      addCookie(res,cookie('gid',gid,365*86400));
+    }
+    return winter.api(req,res,route,body,user,gid);
+  }
 
   if (route === 'POST /api/register') {
     if (limited(`reg:${ip}`, 5, 36e5)) return tooMany(res);
@@ -1888,6 +1904,7 @@ async function api(req, res, url) {
           db.prepare('DELETE FROM debts WHERE id = ?').run(d.id);
         }
       }
+      winter.erase(user.id);
       db.prepare('UPDATE users SET name = ?, email = ?, pass = ?, deleted_at = ? WHERE id = ?')
         .run('Удалённый пользователь', `deleted-${user.id}@deleted.invalid`, hashPassword(crypto.randomUUID()), Date.now(), user.id);
       for (const t of ['sessions', 'push_subs', 'guest_links', 'password_resets']) db.prepare(`DELETE FROM ${t} WHERE user_id = ?`).run(user.id);
@@ -2060,6 +2077,8 @@ ${MISSION_FAQ.map(([q, a]) => `<h2>${escHtml(q)}</h2><p>${escHtml(a)}</p>`).join
     head = seoHead({ title: 'Страница не найдена — в ноль.', description: SITE_DESC, pathName: '/', noindex: true });
   }
   const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
+    .replace('<!--WINTER_LINK-->', winter.enabled() ?
+      '<div class="wrap winter-invite"><a href="/winter/"><strong>Ёлка желаний</strong><span>Стать Тайным Сантой</span></a></div>' : '')
     .replace('<!--SEO-->', head).replace('<!--PRERENDER-->', body).replace('<!--OPERATOR-->', operatorLine());
   res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
   res.end(req.method === 'HEAD' ? undefined : html);
@@ -2110,9 +2129,29 @@ function ogDebt(req, res, id, w = false) {
 }
 
 // ---------- Статика ----------
-const TYPES = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
+const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.png': 'image/png', '.webmanifest': 'application/manifest+json', '.woff2': 'font/woff2' };
 function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
+  if(url.pathname==='/winter/terms' && winter.enabled()){
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'});
+    return res.end(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Условия публикации · Ёлка желаний</title><link rel="stylesheet" href="/style.css">
+    <main><article class="wrap"><a href="/winter/">← К ёлке</a><h1>Ёлка желаний</h1>
+    <p>Участие с 18 лет. На аккаунт можно разместить одно желание. Только самое первое желание на всей ёлке публикуется бесплатно. Каждое следующее стоит 199 ₽ и появляется после подтверждения оплаты банком. Покупка и доставка подарка в цену не входят. Подарок не гарантирован.</p>
+    <p>Имя, город, текст, ссылки и статус желания общедоступны. Указывайте только пункты выдачи. Адрес выбранного пункта доступен забронировавшему желание Санте на время брони до 48 часов. Для отправки нужны номер и подтверждающий документ без личных данных. Их видит получатель. После подтверждения получения файл и адреса удаляются из карточки.</p>
+    <p>По вопросам размещения, удаления данных или возврата напишите оператору, указав почту аккаунта и дату оплаты. Не отправляйте реквизиты карты. При полном возврате публикация снимается.</p>
+    <p>${operatorLine()}</p><a href="/offer">Оферта</a> · <a href="/privacy">Политика конфиденциальности</a></article></main></html>`);
+  }
+  // Optional seasonal design preview. Keep the usual homepage unless explicitly enabled.
+  if (url.pathname === '/winter' || url.pathname === '/winter/' || url.pathname === '/winter/index.html' ||
+      (url.pathname === '/' && process.env.WINTER_PREVIEW === '1')) {
+    if(!winter.enabled() && process.env.WINTER_PREVIEW!=='1'){res.writeHead(404);return res.end();}
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' });
+    const page = fs.readFileSync(path.join(PUBLIC_DIR,'winter/index.html'),'utf8');
+    return res.end(winter.enabled() ? page.replace('/winter/app.js','/winter/live.js')
+      .replace('<script type="module" src="/winter/tree.js"></script>','')
+      .replace('Демо · 18+', '18+').replace('class="brand" href="#feed"', 'class="brand" href="/"') : page);
+  }
   if (url.pathname === `/${INDEXNOW_KEY}.txt`) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(INDEXNOW_KEY); }
   if (url.pathname === '/robots.txt') return robots(res);
   if (url.pathname === '/sitemap.xml') return sitemap(res);

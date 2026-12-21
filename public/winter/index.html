@@ -1,0 +1,21 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="theme-color" content="#1c1829"><title>Ёлка желаний · в ноль.</title>
+<link rel="stylesheet" href="/fonts/fonts.css"><link rel="stylesheet" href="/winter/style.css"><link rel="stylesheet" href="/winter/night.css">
+<link rel="stylesheet" href="/winter/sheets.css"><link rel="stylesheet" href="/winter/create.css">
+<link rel="stylesheet" href="/winter/explore.css"><link rel="stylesheet" href="/winter/share.css">
+<script type="module" src="/winter/app.js"></script><script type="module" src="/winter/tree.js"></script></head>
+<body><header class="top"><a class="brand" href="#feed">в ноль<span>.</span></a><nav><a href="#list">Все желания</a><a href="#stats">Статистика</a><button data-action="rules">Как это работает</button></nav><aside><button data-action="search" aria-label="Поиск по номеру"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg></button><button data-action="account" aria-label="Кабинет"><svg viewBox="0 0 24 24"><circle cx="12" cy="7" r="4"/><path d="M4 22a8 8 0 0 1 16 0"/></svg><span>Кабинет</span></button></aside></header>
+<section id="home"><div class="copy"><div class="eyebrow"><i>✧</i> НОВЫЙ ГОД 2027</div><h1>Ёлка<br><em>желаний</em></h1><p>За каждой игрушкой — чьё-то желание.<br>Выберите игрушку, чтобы стать Тайным Сантой.</p>
+<div class="random-wish" role="group" aria-label="Случайное желание" hidden>
+ <button class="random-open" aria-live="polite" aria-atomic="true"></button>
+ <button class="random-more" aria-label="Показать другое случайное желание" title="Другое желание"></button>
+</div>
+<button class="publish" data-action="create"><svg viewBox="0 0 28 28" aria-hidden="true"><path d="M11 3Q12 14 21 15Q12 16 11 27Q10 16 1 15Q10 14 11 3M21 0Q22 6 27 7Q22 8 21 14Q20 8 15 7Q20 6 21 0M23 18Q24 21 27 22Q24 23 23 26Q22 23 19 22Q22 21 23 18"/></svg> Загадать желание <span>199 ₽</span></button>
+<a class="numbers" href="#stats"><span><strong id="total"></strong><small id="noun">желаний</small></span><span><strong id="done"></strong>исполнено</span><span><strong id="waiting"></strong>ждут Санту</span></a></div>
+<div class="scene"><canvas id="tree" aria-label="Ёлка желаний. Вращайте ёлку пальцем или клавишами влево и вправо" tabindex="0"></canvas><div id="balls"></div><div class="hint"><svg viewBox="0 0 36 16"><path d="M7 3C-6 7 9 14 25 11S34 4 29 3M5 8l2-5-6-1"/></svg>Вращайте ёлку — новые желания</div></div>
+</section><main class="content" id="content"></main>
+<footer class="bottom"><button data-action="rules">Как это работает</button><button data-action="legal">Документы</button><span>Демо · 18+</span></footer>
+<dialog id="modal" aria-labelledby="modal-title">
+ <div id="modal-content"></div>
+ <div role="status" class="notice"></div>
+</dialog>
+<div id="toast" class="notice" role="status"></div></body></html>

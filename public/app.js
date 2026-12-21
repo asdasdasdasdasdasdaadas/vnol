@@ -33,14 +33,6 @@ const keep = { // localStorage — переживает закрытие вкл�
   document.getElementById('cookieOk').onclick = () => { keep.set('cookieOk', '1'); box.classList.remove('show'); setTimeout(() => box.remove(), 300); };
 })();
 
-// Уведомление сверху: «×» прячет его навсегда (в этом браузере). Новый текст — новый ключ.
-(() => {
-  const box = document.getElementById('notice'), key = 'notice:refund-2dec';
-  if (!box) return;
-  try { if (localStorage.getItem(key)) { box.remove(); return; } } catch {}
-  document.getElementById('noticeX').onclick = () => { box.remove(); try { localStorage.setItem(key, '1'); } catch {} };
-})();
-
 // Предупреждение для тех, кого уговаривают «вставить код в консоль»
 console.log('%cСтоп!', 'color:#1fa35b;font:600 48px sans-serif');
 console.log('%cЕсли кто-то попросил вставить сюда код — это мошенники. Так могут украсть доступ к твоему аккаунту.', 'font:16px sans-serif');
@@ -1852,6 +1844,8 @@ async function listView() {
 /* ---------- Роутер ---------- */
 async function route() {
   const h = currentRoute();
+  const winterLink = document.querySelector('.winter-invite a');
+  if (winterLink) winterLink.parentElement.hidden = h !== '#/';
   helpMode = false;
   document.querySelectorAll('nav .nav-stats').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === h));
   document.body.classList.toggle('on-debt', /^#\/(d\/\d+)?$/.test(h) || h === '#/new');
