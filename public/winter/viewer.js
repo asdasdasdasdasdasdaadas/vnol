@@ -156,6 +156,7 @@ export function mountOrnament(pane,type,origin){
   draw();orientation();
  };
  slot.onpointerup=slot.onpointercancel=slot.onlostpointercapture=e=>{
+  if(e.type==='lostpointercapture'&&e.target!==slot)return;
   if(!drag||drag.id!==e.pointerId)return;
   const fling=e.type==='pointerup'&&e.timeStamp-drag.t<90?clamp(drag.speed,-.016,.016):0;
   drag=null;

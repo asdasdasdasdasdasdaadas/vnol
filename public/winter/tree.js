@@ -1,4 +1,5 @@
 import * as T from './three.js';
+import {treeGestures} from './gestures.js';
 import {WishStream} from './stream.js';
 import {buildTree,hooks} from './model.js';
 import {ornament,shapeCount,lightScene} from './ornaments.js';
@@ -10,13 +11,14 @@ stage.insertBefore(fx,overlay);
 const scene=new T.Scene(),camera=new T.PerspectiveCamera(28,1,.1,65);
 camera.position.set(0,6.6,22);
 camera.lookAt(0,5,0);
-const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
-const {tree,lights,topper,breeze}=buildTree();
+const compact=matchMedia('(pointer:coarse), (max-width:850px)').matches;
+const renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:!compact});
+const {tree,lights,topper,breeze}=buildTree(compact);
 scene.add(tree);
 lightScene(scene);
 const point=new T.Vector3(),stars=Array.from({length:158},()=>[Math.random(),Math.random(),Math.random()]);
 const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-let width,height,cx,dirty=true,drag,swiped=false,velocity=0;
+let width,height,cx,dirty=true,velocity=0;
 const balls=new Map();
 const stream=new WishStream(window.winter.source);
 function invalidate(){dirty=true}
@@ -72,7 +74,7 @@ function turnTo(wish,focus=false){
  const turn=Math.atan2(-Math.sin(a),Math.cos(a));
  placement={wish,hook,start,turn,elapsed:0,hung:false,focus};
  velocity=swing=swingSpeed=0;
- drag=null;dirty=true;
+ cancelGesture();dirty=true;
 }
 window.addEventListener('winter-created',({detail})=>turnTo(detail));
 window.addEventListener('winter-route',()=>{
@@ -130,7 +132,7 @@ new ResizeObserver(()=>{
  if(!width||!height)return;
  const mobile=matchMedia('(max-width:850px)').matches;
  cx=width*(mobile?.5:.7);
- const dpr=Math.min(devicePixelRatio,2);
+ const dpr=Math.min(devicePixelRatio,compact?1.5:2);
  renderer.setPixelRatio(dpr);renderer.setSize(width,height,false);
  fx.width=width*dpr;fx.height=height*dpr;ctx.setTransform(dpr,0,0,dpr,0,0);
  camera.fov=2*Math.atan(Math.max(11.98,8.86*height/(width*(mobile?1:.58)))/44)*180/Math.PI;
@@ -203,7 +205,7 @@ function frame(time){
    button.hidden=z<.15||ball.scale.x===0;
    const size=height*camera.projectionMatrix.elements[5]/(2*(camera.position.z-z));
    silhouettes.push([x,y,z,size*.52]);
-   button.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(1,size/44)+')';
+   button.style.transform='translate('+x+'px,'+y+'px) scale('+Math.max(compact?1.36:1,size/44)+')';
    button.style.zIndex=Math.round(z*10)+1;
   }
   projected=lights.map(project).filter(([x,y,z])=>z>.32&&
@@ -244,33 +246,28 @@ function frame(time){
   if(placement.elapsed>=3650){placement=null;dirty=true}
  }
 }
+let speed=0;
+const cancelGesture=treeGestures(stage,{
+ start(){
+  if(!width||!height||placement&&!placement.hung)return false;
+  if(placement?.baseScale)balls.get(placement.hook)?.ball.scale.setScalar(placement.baseScale);
+  placement=null;
+  speed=velocity=0;
+  return true;
+ },
+ move(dx,dt){
+  const delta=dx*4.6/Math.min(width,height);
+  tree.rotation.y+=delta;dirty=true;
+  swingSpeed=T.MathUtils.clamp(swingSpeed-delta*2.4,-1.55,1.55);
+  speed=delta/dt;
+ },
+ end(age){if(!reduced.matches&&age<90)velocity=T.MathUtils.clamp(speed,-.005,.005)},
+ tap(button){button.click()}
+});
 window.winter.treeReady=true;
 window.addEventListener('winter-focus',followLink);
 followLink();
 requestAnimationFrame(frame);
-stage.onpointerdown=e=>{
- if(!e.isPrimary||placement&&!placement.hung)return;
- placement=null;
- swiped=false;velocity=0;drag={start:e.clientX,x:e.clientX,time:e.timeStamp,speed:0};
- // Move capture to the stage once dragging, so removing a hook cannot end a swipe.
-};
-stage.onpointermove=e=>{
- if(!drag||!e.isPrimary)return;
- if(!e.buttons){drag=null;return}
- if(!swiped&&Math.abs(e.clientX-drag.start)>6){stage.setPointerCapture(e.pointerId);swiped=true}
- if(!swiped)return;
- const delta=(e.clientX-drag.x)*4.6/Math.min(width,height);
- tree.rotation.y+=delta;dirty=true;
- swingSpeed=T.MathUtils.clamp(swingSpeed-delta*2.4,-1.55,1.55);
- drag.speed=delta/Math.max(10,e.timeStamp-drag.time);
- drag.x=e.clientX;drag.time=e.timeStamp;
-};
-stage.onpointerup=e=>{
- if(drag&&swiped&&!reduced.matches&&e.timeStamp-drag.time<90)velocity=T.MathUtils.clamp(drag.speed,-.005,.005);
- drag=null;
-};
-stage.onpointercancel=stage.onlostpointercapture=()=>drag=null;
-stage.addEventListener('click',e=>{if(swiped&&e.detail)e.stopPropagation()},true);
 canvas.onkeydown=e=>{
  if(placement)return;
  if(['ArrowLeft','ArrowRight'].includes(e.key)){

@@ -35,8 +35,9 @@ class Batch {
   return new T.Mesh(g,new Material({vertexColors:true,side:T.DoubleSide,...(lit?{specular:0x432813,shininess:22}:{})}));
  }
 }
-function foliage(breeze){
- const core=new Batch(),tips=new Batch(),flex=[];
+function foliage(breeze,compact){
+ const crown=new T.Group(),tips=new Batch(),flex=[];
+ let core=new Batch();
  let b=core;
  // Snow follows the direction and pitch of the outer shoots.
  function snow(start,axis,u,l,light){
@@ -64,11 +65,11 @@ function foliage(breeze){
   b.vertex(start.clone().addScaledVector(u,.037),base);b.vertex(end,base);
   b.idx.push(j,j+1,j+2);
   if(frost&&l>.26)snow(start,axis,u,l,brightness);
-  const count=Math.floor(l*60);
+  const count=Math.floor(l*(compact&&b===core?27:60));
   for(let i=0;i<count;i++){
    const t=i/count,a=i*2.4;
    const side=u.clone().multiplyScalar(cos(a)).addScaledVector(w,sin(a));
-   const width=side.clone().cross(axis).multiplyScalar(.018+rnd()*.014);
+   const width=side.clone().cross(axis).multiplyScalar((.018+rnd()*.014)*(compact&&b===core?1.6:1));
    const p=start.clone().lerp(end,t);
    const q=p.clone().addScaledVector(axis,.08+rnd()*.085).addScaledVector(side,(.145+.125*rnd())*(1-.55*t));
    q.y+=.045;
@@ -81,6 +82,11 @@ function foliage(breeze){
   }
  }
  for(let layer=0;layer<20;layer++){
+  // Flush layers in small batches instead of retaining the entire crown as JS numbers.
+  if(layer&&layer%3===0){
+   crown.add(core.mesh(false));
+   b=core=new Batch();
+  }
   const y=1.14+layer*.393, r=radius(y), n=Math.round(6+3.4*r);
   for(let j=0;j<n;j++){
    const a=tau*(j+.16*rnd())/n+layer*2.4;
@@ -123,7 +129,7 @@ function foliage(breeze){
   }
  }
  spray(v(0,8.35,0),v(.01,1,0),.61,.91,false);
- const crown=new T.Group(),ends=tips.mesh(false);
+ const ends=tips.mesh(false);
  ends.geometry.setAttribute('flex',new T.Float32BufferAttribute(flex,2));
  ends.material.onBeforeCompile=shader=>{
   shader.uniforms.breeze=breeze;
@@ -216,10 +222,11 @@ function star(b){
   }
  }
 }
-export function buildTree(){
+export function buildTree(compact=false){
+ seed=2027;
  const tree=new T.Group(), trim=new Batch(), lights=[];
  const breeze={value:new T.Vector2()};
- tree.add(foliage(breeze));
+ tree.add(foliage(breeze,compact));
  trim.add(new T.CylinderGeometry(.065,.24,9.55,12),0x492a11,v(0,4.775,0));
  for(let row=0;row<6;row++){
   const y=1.53+row*1.22,n=9-row;
