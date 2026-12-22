@@ -1,6 +1,6 @@
 'use strict';
 const crypto = require('node:crypto');
-const amount = 19900;
+const amount = 5000;
 const carriers = ['Ozon','Wildberries','Яндекс Маркет','СДЭК'];
 const text = (v,max) => typeof v==='string' && v.length<=max ? v.trim() : '';
 function validate(b){
@@ -37,17 +37,24 @@ module.exports=function winter({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logCon
    db.exec("UPDATE winter_wishes SET paid_at=created WHERE paid IN ('confirmed','refunded')");
   });
  }
+ // Preserve the original bank amount for pre-existing orders, including unpaid links.
+ if(!db.prepare('PRAGMA table_info(winter_wishes)').all().some(c=>c.name==='amount')){
+  tx(()=>{
+   db.exec("ALTER TABLE winter_wishes ADD COLUMN amount INTEGER NOT NULL DEFAULT 0");
+   db.exec("UPDATE winter_wishes SET amount=19900 WHERE order_id LIKE 'tree-%'");
+  });
+ }
  const get=id=>db.prepare('SELECT * FROM winter_wishes WHERE id=?').get(id);
- const active=uid=>db.prepare("SELECT id,paid,checkout,payment_id FROM winter_wishes WHERE owner=? AND paid IN ('pending','confirmed','free')").get(uid);
+ const active=uid=>db.prepare("SELECT id,paid,amount,checkout,payment_id FROM winter_wishes WHERE owner=? AND paid IN ('pending','confirmed','free')").get(uid);
  // The unique order reference survives account erasure, so the first place cannot reopen.
  const first=()=>!db.prepare("SELECT 1 FROM winter_wishes WHERE order_id='free-first' OR paid IN ('confirmed','refunded','free') OR (paid='deleted' AND payment_id IS NOT NULL) LIMIT 1").get();
  const enabled=()=>process.env.WINTER_LIVE==='1';
  const payments=()=>!!(TBANK.key&&TBANK.password&&process.env.WINTER_PAYMENTS==='1');
  function bank(n){
   if(!['string','number'].includes(typeof n.PaymentId)||typeof n.OrderId!=='string'||typeof n.Status!=='string'||!['string','number'].includes(typeof n.Amount))return false;
-  const row=db.prepare('SELECT id,paid,payment_id FROM winter_wishes WHERE order_id=?').get(String(n.OrderId));
+  const row=db.prepare('SELECT id,paid,amount,payment_id FROM winter_wishes WHERE order_id=?').get(String(n.OrderId));
   if(!row||!n.PaymentId||!row.payment_id||String(n.PaymentId)!==row.payment_id)return false;
-  const full=Number(n.Amount)===amount;
+  const full=Number(n.Amount)===row.amount;
   if(!full&&!['PARTIAL_REFUNDED','PARTIAL_REVERSED'].includes(n.Status))return false;
   if(n.Status==='CONFIRMED'&&n.Success===true&&full){
    if(row.paid==='pending')db.prepare("UPDATE winter_wishes SET paid='confirmed',paid_at=?,checkout=NULL WHERE id=?").run(Date.now(),row.id);
@@ -79,7 +86,7 @@ module.exports=function winter({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logCon
   const state=params.get('state');
   const filter=['waiting','reserved','sent','received'].includes(state)?state:'';
   const before=Number(params.get('before'))||Number.MAX_SAFE_INTEGER;
-  const rows=db.prepare(`SELECT id,owner,info,state,paid,created,paid_at FROM winter_wishes
+  const rows=db.prepare(`SELECT id,owner,info,state,paid,created,paid_at,amount/100 AS price FROM winter_wishes
     WHERE paid IN ('free','confirmed') AND id<? AND (?='' OR state=?) ORDER BY id DESC LIMIT 21`).all(before,filter,filter);
   const wishes=rows.slice(0,20).map(({info,...row})=>{
    const {name,city,title,charm}=JSON.parse(info);
@@ -106,7 +113,7 @@ module.exports=function winter({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logCon
    });
    const order=user&&active(user.id);
    const pending=order?.paid==='pending';
-   return ok({wishes,user,checkout:pending?order.checkout:null,pending,free:first(),pay:payments()});
+   return ok({wishes,user,checkout:pending?order.checkout:null,checkoutPrice:pending?order.amount/100:null,pending,free:first(),pay:payments()});
   }
   if(path==='POST /api/winter/pay'||path==='POST /api/winter/free'){
    if(!user)return fail(401,'Войдите в аккаунт');
@@ -119,10 +126,10 @@ module.exports=function winter({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,logCon
    const result=tx(()=>{
     const prev=active(user.id);
     if(prev)return {error:prev.paid==='pending'?'Платёж уже создан. Откройте кабинет.':'Желание уже опубликовано'};
-    if(first()!==free)return {error:free?'Первое желание уже на ёлке. Публикация стоит 199 ₽.':'Первое желание можно разместить бесплатно.',priceChanged:true};
+    if(first()!==free)return {error:free?'Первое желание уже на ёлке. Публикация стоит 50 ₽.':'Первое желание можно разместить бесплатно.',priceChanged:true};
     if(!free&&!payments())return {error:'Приём оплаты ещё не подключён',code:503};
-    const r=db.prepare('INSERT INTO winter_wishes(owner,order_id,info,pickup,created,paid) VALUES(?,?,?,?,?,?)')
-     .run(user.id,order,draft.info,draft.pickup,now,free?'free':'pending');
+    const r=db.prepare('INSERT INTO winter_wishes(owner,order_id,info,pickup,created,paid,amount) VALUES(?,?,?,?,?,?,?)')
+     .run(user.id,order,draft.info,draft.pickup,now,free?'free':'pending',free?0:amount);
     logConsent(req,user.id,['winter-public','winter-pickup','winter-offer'],r.lastInsertRowid);
     return {id:r.lastInsertRowid};
    });

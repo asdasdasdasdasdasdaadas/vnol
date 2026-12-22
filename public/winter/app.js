@@ -247,7 +247,7 @@ function account(){
  sheet({label:'Мой кабинет',title:esc(user?.name||'Тайный Санта'),
  body:`<div class="stack">
  ${entries.length?`<div class="eyebrow">Я дарю</div>${entries.map(({wish:w})=>`<button class="gift-card" data-action="track" data-id="${w.id}">${summary(w)}<span>${w.state==='reserved'?'К отправке':status(w)} ${icon('chevron')}</span></button>`).join('')}`:btn('browse',icon('gift')+' Выбрать подарок','secondary')}
- <div class="eyebrow">Моё желание</div>${own?`<button data-action="select" data-id="${own.id}">${summary(own)}</button>`:btn('create','Загадать желание · 199 ₽')}
+ <div class="eyebrow">Моё желание</div>${own?`<button data-action="select" data-id="${own.id}">${summary(own)}</button>`:btn('create','Загадать желание · 50 ₽')}
  ${admin()}</div>`,
  footer:user?`<div class="below">${btn('logout','Выйти','text')}${btn('delete-account',icon('trash')+' Удалить аккаунт','text')}</div>`:btn('login','Войти в аккаунт','secondary')});
 }
@@ -303,7 +303,7 @@ const actions={
  sheet({label:'Демо · Поддержка',title:'Что случилось?',back:recipient,body:'<form id="problem"><label class="field">Опишите проблему<textarea required maxlength="1000" placeholder="Не получается забрать подарок…"></textarea></label></form>'+admin(),footer:submit('problem','Отправить · демо')});
  $('#problem').onsubmit=e=>{e.preventDefault();track();notice('Демо · Сообщение не отправлялось')};
  },
- rules:()=>sheet({title:'Как это работает',body:`<div class="stack"><h3>Хочу подарить</h3><p>Нажмите на игрушку, выберите пункт выдачи и забронируйте желание на 48 часов. Регистрация не нужна. Оформите заказ в магазине и приложите подтверждение в кабинете. Получатель отметит, когда заберёт подарок.</p><h3>Хочу загадать</h3><p>Создайте аккаунт, расскажите о желании и укажите удобные ПВЗ. Первое желание на всей ёлке бесплатно, остальные — по 199 ₽. Подарок не гарантирован.</p>${admin()}</div>`,footer:btn('browse','К ёлке')}),
+ rules:()=>sheet({title:'Как это работает',body:`<div class="stack"><h3>Хочу подарить</h3><p>Нажмите на игрушку, выберите пункт выдачи и забронируйте желание на 48 часов. Регистрация не нужна. Оформите заказ в магазине и приложите подтверждение в кабинете. Получатель отметит, когда заберёт подарок.</p><h3>Хочу загадать</h3><p>Создайте аккаунт, расскажите о желании и укажите удобные ПВЗ. Первое желание на всей ёлке бесплатно, остальные — по 50 ₽. Подарок не гарантирован.</p>${admin()}</div>`,footer:btn('browse','К ёлке')}),
  legal:()=>sheet({title:'О проекте',body:`<div class="stack"><p>ИП Горин Кирилл Николаевич</p><p>Макет для участников старше 18 лет. Оферта, правила и политика обработки данных пока не опубликованы. Оплата и отправка данных отключены.</p><a class="btn secondary" href="https://vnol.org" rel="noopener noreferrer" target="_blank">в ноль. ${icon('external')}</a></div>`})
 };
 document.addEventListener('click',e=>{

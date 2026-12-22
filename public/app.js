@@ -1072,7 +1072,7 @@ async function adminView() {
           <div class="adm-main">
             <a class="adm-t" href="/winter/#wish-${w.id}" target="_blank" rel="noopener">№${w.id} · ${esc(w.title)}</a>
             <div class="adm-who">${esc(w.name)} · ${esc(w.city)} · пользователь #${w.owner}</div>
-            <div class="adm-meta"><b>${stages[w.state]}</b><span>${w.paid === 'free' ? 'Бесплатно' : rub(r.price) + ' ₽'} · ${day(w.paid_at || w.created)}</span></div>
+            <div class="adm-meta"><b>${stages[w.state]}</b><span>${w.paid === 'free' ? 'Бесплатно' : rub(w.price) + ' ₽'} · ${day(w.paid_at || w.created)}</span></div>
           </div>
         </div>`).join('') || '<p class="adm-state">Желаний пока нет</p>');
       if (r.more) {

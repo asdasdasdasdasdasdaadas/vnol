@@ -12,7 +12,7 @@ export function explore(ui) {
   function heading(title) {
     return `<div class="ex-navigation">
       <a class="ex-back" href="#feed">${icon('arrow')} К ёлке</a>
-      <button class="ex-create" data-action="create">${icon('plus')} ${ui.free?.()?'Первое желание · Бесплатно':'Загадать желание · 199 ₽'}</button>
+      <button class="ex-create" data-action="create">${icon('plus')} ${ui.free?.()?'Первое желание · Бесплатно':'Загадать желание · 50 ₽'}</button>
     </div><h1 class="ex-title">${title}</h1>`;
   }
 

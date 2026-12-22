@@ -12,7 +12,7 @@ const steps = [
   ['Игрушка', 'Выберите игрушку', 'Написать желание'],
   ['Желание', 'Что вам подарить?', 'Выбрать пункт выдачи'],
   ['Доставка', 'Где заберёте подарок?', 'Проверить желание'],
-  ['Публикация', 'Всё верно?', 'Разместить за 199 ₽ · демо']
+  ['Публикация', 'Всё верно?', 'Разместить за 50 ₽ · демо']
 ];
 const maxLinks = 3;
 
@@ -49,7 +49,7 @@ export function createFlow(ui) {
   function show(page, editing = false) {
     draft.page = page;
     const [label, title, rawAction] = steps[page];
-    const action = ui.live && page===3 ? (ui.free()?'Опубликовать бесплатно':'Перейти к оплате · 199 ₽') : rawAction;
+    const action = ui.live && page===3 ? (ui.free()?'Опубликовать бесплатно':'Перейти к оплате · 50 ₽') : rawAction;
     const [fields, setup] = [picker, wishFields, deliveryFields, preview][page](editing);
     const withModel = page === 0 || page === 3;
     const previousCharm = draft.charm;
@@ -316,8 +316,8 @@ export function createFlow(ui) {
         </div>
       </div>
       <div class="cr-payment">
-        <div class="cr-between"><strong>Размещение на ёлке</strong><strong>${ui.free?.()?'Бесплатно':'199 ₽'}</strong></div>
-        <small>${ui.free?.()?'Бесплатно только первое желание на всей ёлке. Если вас опередят, мы покажем цену 199 ₽ до оплаты.':'Т-Бизнес · разовый платёж без подписки'}</small>
+        <div class="cr-between"><strong>Размещение на ёлке</strong><strong>${ui.free?.()?'Бесплатно':'50 ₽'}</strong></div>
+        <small>${ui.free?.()?'Бесплатно только первое желание на всей ёлке. Если вас опередят, мы покажем цену 50 ₽ до оплаты.':'Т-Бизнес · разовый платёж без подписки'}</small>
       </div>
       <label class="check cr-error-target"><input type="checkbox" name="public" required><span>Разрешаю опубликовать имя, город, желание и ссылки.</span></label>
       <label class="check cr-error-target"><input type="checkbox" name="terms" required><span>Принимаю условия публикации и понимаю, что публикация не гарантирует подарок.</span></label>

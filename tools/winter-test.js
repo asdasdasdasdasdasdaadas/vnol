@@ -38,7 +38,7 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  }
  const owner=client(),guest=client(),stranger=client();
  const hook=(Status,props={})=>{
-  const n={TerminalKey:'test',Amount:19900,OrderId:init.OrderId,PaymentId:String(payment),Status,Success:true,...props};
+  const n={TerminalKey:'test',Amount:5000,OrderId:init.OrderId,PaymentId:String(payment),Status,Success:true,...props};
   const o={...n,Password:'secret'};
   return {...n,Token:crypto.createHash('sha256').update(Object.keys(o).sort().map(k=>o[k]).join('')).digest('hex')};
  };
@@ -80,8 +80,11 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  assert.equal((await guest()).free,false);
  await owner('winter/free',draft,409);
  await owner('winter/pay',draft);
- assert.equal(init.Amount,19900);
- assert.equal(init.Receipt.Items[0].Amount,19900);
+ assert.equal(init.Amount,5000);
+ assert.equal(init.Receipt.Items[0].Price,5000);
+ assert.equal((await owner()).checkoutPrice,50);
+ await guest('pay/tbank',hook('CONFIRMED',{Amount:19900}),409);
+ assert.equal(init.Receipt.Items[0].Amount,5000);
  assert.equal(init.NotificationURL,origin+'/api/pay/tbank');
  await owner('winter/pay',draft,409);
  await owner('winter/status',{});
@@ -97,13 +100,14 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  await owner(base+'reserve',{carrier:'Ozon'},409);
  const payments=await report();
  for(const period of Object.values(payments.periods)){
-  assert.deepEqual(period.winter,{n:1,sum:199});
-  assert.equal(period.sum,199);
+  assert.deepEqual(period.winter,{n:1,sum:50});
+  assert.equal(period.sum,50);
  }
- assert.equal(payments.byDay.reduce((n,d)=>n+d.winter,0),199);
- assert.equal(payments.byHour.reduce((n,d)=>n+d.winter,0),199);
+ assert.equal(payments.byDay.reduce((n,d)=>n+d.winter,0),50);
+ assert.equal(payments.byHour.reduce((n,d)=>n+d.winter,0),50);
  assert.equal(payments.recent[0].kind,'winter');
  assert.equal((await tree()).counts.confirmed,1);
+ assert.equal((await tree()).wishes[0].price,50);
  await guest(base+'reserve',{carrier:'Ozon'});
  assert.equal((await tree()).counts.reserved,1);
  assert.equal((await owner('admin/winter?state=waiting')).wishes.length,0);
@@ -126,7 +130,7 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  await guest('pay/tbank',hook('REFUNDED'));
  assert.equal((await tree()).counts.total,0);
  assert.equal((await report()).periods.all.sum,0);
- assert.deepEqual((await report()).refunds,{n:1,sum:199});
+ assert.deepEqual((await report()).refunds,{n:1,sum:50});
  await guest('pay/tbank',hook('CONFIRMED'));
  assert.equal((await guest()).wishes.length,0);
  await owner('winter/pay',draft);
@@ -141,6 +145,24 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  assert.equal((await guest()).wishes.length,0);
  const replacement=client();
  await replacement('register',{name:'Админ',email:'winter@example.org',password,adult:true,consent:true});
- assert.equal((await replacement('admin/payments')).periods.all.winter.sum,199);
+ assert.equal((await replacement('admin/payments')).periods.all.winter.sum,50);
  assert.equal((await replacement('admin/winter')).counts.total,0);
+});
+
+test('existing orders retain their original price after the change',t=>{
+ const {DatabaseSync}=require('node:sqlite');
+ const db=new DatabaseSync(':memory:');
+ t.after(()=>db.close());
+ db.exec(`CREATE TABLE winter_wishes(id INTEGER PRIMARY KEY,owner INTEGER,order_id TEXT,payment_id TEXT,
+  paid TEXT,state TEXT DEFAULT 'waiting',info TEXT DEFAULT '{}',created INTEGER DEFAULT 100,paid_at INTEGER,
+  expires INTEGER,checkout TEXT,pickup TEXT,proof BLOB,tracking TEXT,santa TEXT,carrier TEXT);
+  INSERT INTO winter_wishes(id,owner,order_id,payment_id,paid) VALUES
+  (1,1,'free-first',NULL,'free'),(2,2,'tree-old','123','pending'),(3,3,'tree-paid','321','confirmed');`);
+ const winter=require('../winter')({db,tx:fn=>fn(),TBANK:{}});
+ const event={PaymentId:'123',OrderId:'tree-old',Success:true,Status:'CONFIRMED'};
+ assert.equal(winter.bank({...event,Amount:5000}),false);
+ assert.equal(winter.bank({...event,Amount:19900}),true);
+ assert.deepEqual(winter.admin(new URLSearchParams()).wishes.map(w=>w.price),[199,199,0]);
+ assert.equal(winter.bank({...event,Amount:19900,Status:'REFUNDED'}),true);
+ assert.equal(winter.admin(new URLSearchParams()).counts.confirmed,1);
 });

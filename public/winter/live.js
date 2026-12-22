@@ -47,7 +47,7 @@ function pickWish(){
  const options=wishes.filter(w=>!w.mine&&w.state==='waiting');
  const rest=options.filter(w=>w!==featured);
  featured=rest[Math.floor(Math.random()*rest.length)]||options[0];
- intro.innerHTML=state.free?'Первое желание на всей ёлке — бесплатно.<br>Каждое следующее — 199 ₽.':options.length?originalIntro:!wishes.length?'На ёлке пока нет желаний.':'Сейчас все желания нашли Санту.';
+ intro.innerHTML=state.free?'Первое желание на всей ёлке — бесплатно.<br>Каждое следующее — 50 ₽.':options.length?originalIntro:!wishes.length?'На ёлке пока нет желаний.':'Сейчас все желания нашли Санту.';
  randomBox.hidden=!featured;
  randomMore.hidden=options.length<2;
  if(featured)randomOpen.innerHTML=art(featured)+`<span><small>${esc(featured.name)} · ${esc(featured.city)}</small><strong>${esc(title(featured))}</strong></span>`;
@@ -60,7 +60,7 @@ async function load(){
  user=state.user;
  wishes=state.wishes;
  own=wishes.find(w=>w.mine);
- main.innerHTML=own?`${icon('sparkles')} Моё желание <span>№ ${num(own.id)}</span>`:state.pending?'Проверить оплату':state.free?initial.replace('199 ₽','0 ₽'):initial;
+ main.innerHTML=own?`${icon('sparkles')} Моё желание <span>№ ${num(own.id)}</span>`:state.pending?'Проверить оплату':state.free?initial.replace('50 ₽','0 ₽'):initial;
  $('#total').textContent=wishes.length;
  $('#noun').textContent=({one:'желание',few:'желания'})[new Intl.PluralRules('ru').select(wishes.length)]||'желаний';
  $('#done').textContent=wishes.filter(w=>w.state==='received').length;
@@ -162,7 +162,7 @@ function account(){
  sheet({title:user?esc(user.name):'Мои подарки',body:`<div class="stack">
  ${state.pending?btn('check','Проверить оплату','secondary'):''}
  ${mine.map(w=>`<button data-action="select" data-id="${w.id}">${summary(w)}${status(w)}</button>`).join('')}
- ${!own&&!state.pending?btn('create',state.free?'Первое желание · Бесплатно':'Загадать желание · 199 ₽'):''}
+ ${!own&&!state.pending?btn('create',state.free?'Первое желание · Бесплатно':'Загадать желание · 50 ₽'):''}
  <a href="/">Перейти на «в ноль.»</a></div>`,
  footer:user?btn('logout','Выйти','secondary')+btn('delete','Удалить аккаунт','text'):btn('login','Войти')});
 }
@@ -214,7 +214,7 @@ function showPublished(){
   return;
  }
  if(state.pending)return sheet({title:'Ждём подтверждения банка',description:'Если вы уже оплатили, проверьте статус через минуту. Повторно платить не нужно.',
- footer:btn('check','Проверить статус')+(state.checkout?`<a class="btn secondary" href="${esc(state.checkout)}">Вернуться к оплате</a>`:'')});
+ footer:btn('check','Проверить статус')+(state.checkout?`<a class="btn secondary" href="${esc(state.checkout)}">Вернуться к оплате · ${state.checkoutPrice} ₽</a>`:'')});
  sheet({title:'Желание не опубликовано',description:'Нет активного заказа. Если деньги списались, обратитесь в поддержку.',footer:btn('create','Создать желание')+btn('legal','Контакты','text')});
 }
 function search(){
@@ -232,7 +232,7 @@ const actions={
  received:()=>mutate('receive'),
  share:()=>share(ui,current,()=>openWish(current)),
  next:()=>{const list=wishes.filter(w=>w!==current&&!w.mine&&w.state==='waiting');openWish(list[Math.floor(Math.random()*list.length)])},
- rules:()=>sheet({title:'Как это работает',body:'<div class="stack"><p>Выберите игрушку и забронируйте желание на 48 часов. Дарить можно без регистрации.</p><p>Закажите подарок в выбранный ПВЗ. Приложите подтверждение отправки и номер заказа. Желание исполнено, когда получатель это подтвердит.</p><p>После входа можно разместить одно желание на аккаунт. Только первое желание на всей ёлке бесплатно. Остальные — по 199 ₽. Подарок не гарантирован.</p></div>',footer:btn('create','Загадать желание')+btn('legal','Условия','text')})
+ rules:()=>sheet({title:'Как это работает',body:'<div class="stack"><p>Выберите игрушку и забронируйте желание на 48 часов. Дарить можно без регистрации.</p><p>Закажите подарок в выбранный ПВЗ. Приложите подтверждение отправки и номер заказа. Желание исполнено, когда получатель это подтвердит.</p><p>После входа можно разместить одно желание на аккаунт. Только первое желание на всей ёлке бесплатно. Остальные — по 50 ₽. Подарок не гарантирован.</p></div>',footer:btn('create','Загадать желание')+btn('legal','Условия','text')})
 };
 document.addEventListener('click',e=>{
  const b=e.target.closest('[data-action]');

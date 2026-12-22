@@ -556,7 +556,7 @@ const winter = require('./winter')({db,tx,tbank,TBANK,PUBLIC_URL,send,limited,lo
 db.exec(`CREATE TEMP VIEW admin_payments AS
  SELECT id,kind,amount,status,bank_status,debt_id,user_id,created_at,paid_at FROM promos
  UNION ALL
- SELECT id,'winter',${winter.amount},
+ SELECT id,'winter',amount,
    CASE paid WHEN 'pending' THEN 'new' WHEN 'failed' THEN 'canceled'
      WHEN 'deleted' THEN CASE WHEN paid_at IS NULL THEN 'canceled' ELSE 'confirmed' END ELSE paid END,
    NULL,NULL,owner,created,paid_at
@@ -2151,7 +2151,7 @@ function serveStatic(req, res, url) {
     return res.end(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
     <title>Условия публикации · Ёлка желаний</title><link rel="stylesheet" href="/style.css">
     <main><article class="wrap"><a href="/winter/">← К ёлке</a><h1>Ёлка желаний</h1>
-    <p>Участие с 18 лет. На аккаунт можно разместить одно желание. Только самое первое желание на всей ёлке публикуется бесплатно. Каждое следующее стоит 199 ₽ и появляется после подтверждения оплаты банком. Покупка и доставка подарка в цену не входят. Подарок не гарантирован.</p>
+    <p>Участие с 18 лет. На аккаунт можно разместить одно желание. Только самое первое желание на всей ёлке публикуется бесплатно. Каждое следующее стоит 50 ₽ и появляется после подтверждения оплаты банком. Покупка и доставка подарка в цену не входят. Подарок не гарантирован.</p>
     <p>Имя, город, текст, ссылки и статус желания общедоступны. Указывайте только пункты выдачи. Адрес выбранного пункта доступен забронировавшему желание Санте на время брони до 48 часов. Для отправки нужны номер и подтверждающий документ без личных данных. Их видит получатель. После подтверждения получения файл и адреса удаляются из карточки.</p>
     <p>По вопросам размещения, удаления данных или возврата напишите оператору, указав почту аккаунта и дату оплаты. Не отправляйте реквизиты карты. При полном возврате публикация снимается.</p>
     <p>${operatorLine()}</p><a href="/offer">Оферта</a> · <a href="/privacy">Политика конфиденциальности</a></article></main></html>`);
