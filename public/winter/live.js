@@ -3,6 +3,9 @@ import {explore} from './explore.js';
 import {createFlow} from './create.js';
 import {share} from './share.js';
 import {mountOrnament,returnOrnament} from './viewer.js';
+import '../presence.js';
+
+window.vnolPresence();
 
 const {$,esc,num,title,icon,art,sheet,modal,notice,summary,status}=view;
 let state={},wishes=[],current,base='#feed',own,user;

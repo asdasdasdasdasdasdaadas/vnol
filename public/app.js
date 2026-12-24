@@ -21,12 +21,12 @@ const keep = { // localStorage — переживает закрытие вкл�
   set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
 };
 
-// Плашка про cookie: только необходимые, без рекламы и аналитики. «Понятно» — больше не показываем
+// Плашка про cookie: только необходимые, без рекламы и сторонних счётчиков.
 (() => {
   if (keep.get('cookieOk')) return;
   const box = document.createElement('div');
   box.className = 'cookie'; box.setAttribute('role', 'region'); box.setAttribute('aria-label', 'Cookie');
-  box.innerHTML = `<p>Только нужные cookie: для входа и учёта помощи. Без рекламы и аналитики. <a href="/privacy#cookie" target="_blank" rel="noopener">Подробнее</a></p>
+  box.innerHTML = `<p>Только нужные cookie: для входа и учёта помощи. Анонимный счётчик посещений без сторонней аналитики. <a href="/privacy#cookie" target="_blank" rel="noopener">Подробнее</a></p>
     <button type="button" class="btn" id="cookieOk">Понятно</button>`;
   document.body.append(box);
   requestAnimationFrame(() => box.classList.add('show'));
@@ -261,6 +261,7 @@ function renderDebt(d, path) {
       <button class="chip wish-open" id="wishOpen" type="button" title="Оставить пожелание автору" aria-label="Оставить пожелание автору"><svg viewBox="0 0 20 20" width="19" height="19" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 14H9l-4 3v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M7 8.3h6M7 10.8h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
       <button class="btn" id="payBtn">Погасить</button>
     </div>`}
+    ${!own && !ownGuest && !d.hidden ? '<section class="my-help" id="myHelp" aria-label="Моя помощь" hidden></section>' : ''}
     <div class="flip">
       <button id="rndBtn">Случайный ↻</button>
       <button id="nextBtn" class="primary">Следующий долг →</button>
@@ -274,6 +275,7 @@ function renderDebt(d, path) {
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
 
   if (own) loadPayout(d);
+  else if ($('#myHelp')) loadMyHelp(d);
   loadWishes(d);
   // поле пожелания встаёт на место «пузыря» с пожеланиями — страница не растёт
   if ($('#wishOpen')) $('#wishOpen').onclick = () => {
@@ -441,19 +443,27 @@ async function pay() {
   return openXfer(current, amount);
 }
 
-async function afterPaid({ debt, amount, earnedPost, guest, help = helpMode }) {
+async function afterPaid({ debt, amount, earnedPost, guest, receiptStatus, help = helpMode }) {
   const hadRight = me && me.canPost;
   await loadMe();
   loadStats();
-  if (help && earnedPost && me) { helpMode = false; toast('Спасибо! Теперь выложи свой долг'); location.hash = '#/new'; return; }
+  const nextNew = !!(help && earnedPost && me);
   helpMode = !!help && !earnedPost && credit > 0 && credit < fee; // не добрал до права — оставляем подсказку «докинь ещё»
   renderDebt(debt);
+  if (receiptStatus !== 'ok') {
+    toast('Чек отправлен на проверку. Карточка помощи появится после подтверждения.');
+    return;
+  }
   const note = guest && earnedPost ? 'Хочешь выложить свой долг — зарегистрируйся, помощь засчитается'
     : earnedPost && !hadRight ? 'Теперь можешь выложить свой долг'
     : credit > 0 && credit < fee && (!me || !me.canPost) ? `Ещё ${rub(fee - credit)} ₽ любому долгу — и сможешь выложить свой` : '';
   tipOffer(debt, amount);
-  await showThanks({ amount, closed: debt.paid >= debt.amount, note });
-  openShare({ kind: 'paid', amount, debt });
+  await showThanks({ amount, closed: false, note });
+  // Даже если помощь дала право выложить долг, сначала даём поделиться.
+  if (nextNew) shareDlg.addEventListener('close', () => {
+    if (current === debt && view.querySelector('.debt')) location.hash = '#/new';
+  }, { once: true });
+  openShare({ kind: 'paid', amount });
 }
 
 /* ---------- Чаевые сайту после перевода: по желанию, ничего не выбрано заранее ---------- */
@@ -581,9 +591,20 @@ document.addEventListener('keydown', (e) => {
 });
 
 /* ---------- Вывод собранного автору долга ---------- */
-const OWN_ACTIONS = (d) => `<div class="own-actions"><button class="btn ghost share-own" id="shareOwn"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>${d.paid > 0 ? 'Поделиться успехом' : 'Поделиться долгом'} в Threads / Instagram</button>${BELL_HTML}${d.paid === 0 ? '<button class="btn ghost bell del" type="button" id="delBtn" title="Удалить долг (пока нет пополнений)" aria-label="Удалить долг"><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6M6 6l.7 10h6.6L14 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>' : ''}</div>`;
+const OWN_ACTIONS = (d) => `<div class="own-actions"><button class="btn ghost share-own" id="shareOwn"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>${d.paid > 0 ? 'Поделиться прогрессом' : 'Поделиться долгом'}</button>${BELL_HTML}${d.paid === 0 ? '<button class="btn ghost bell del" type="button" id="delBtn" title="Удалить долг (пока нет пополнений)" aria-label="Удалить долг"><svg viewBox="0 0 20 20" width="17" height="17" aria-hidden="true"><path d="M4 6h12M8 6V4.5h4V6M6 6l.7 10h6.6L14 6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span></button>' : ''}</div>`;
 function wireOwnActions(d, box) {
-  $('#shareOwn').onclick = () => openShare({ kind: d.paid > 0 ? 'own' : 'new', debt: d });
+  const share = $('#shareOwn');
+  share.hidden = !!d.hidden;
+  share.onclick = async () => {
+    if (d.hidden) return;
+    if (!d.paid) return openShare({ kind: 'new', debt: d });
+    share.disabled = true;
+    try {
+      const { progress } = await api(`/debts/${d.id}/share-progress`);
+      if (share.isConnected && current === d) await openShare({ kind: 'own', progress });
+    } catch (e) { toast(e.message); }
+    finally { share.disabled = false; }
+  };
   wireBell(box.querySelector('.bell:not(.del)'));
   if ($('#delBtn')) $('#delBtn').onclick = () => deleteDebt(d);
 }
@@ -601,10 +622,10 @@ async function loadPayout(d) {
         ${canEdit(d) ? `<button class="btn ghost" type="button" id="editBtn">✏️ Изменить долг</button><span>можно ещё ${Math.max(1, Math.round((d.created_at + 864e5 - Date.now()) / 36e5))} ч, пока нет пополнений</span>` : ''}
         ${d.paid > 0 ? `<button class="btn ghost" type="button" id="closeBtn">🏁 Закрыть досрочно</button><span>если остаток закрыл сам или долг списали</span>` : ''}
       </div>` : ''}
+      ${OWN_ACTIONS(d)}
       ${verifyHtml(d)}
       ${threadsBox(d)}
       <div class="ref-box" id="refBox"></div>
-      ${OWN_ACTIONS(d)}
       ${d.paid > 0 || d.helpers ? '<button class="linkbtn hist-open" id="histBtn" type="button">История помощи и чеки</button><div class="hist" id="hist" hidden></div>' : ''}`;
     $('#cardBtn').onclick = () => openCard(d);
     if ($('#editBtn')) $('#editBtn').onclick = () => openEdit(d);
@@ -650,6 +671,37 @@ async function loadRefs(d) {
     </div>`;
   const texts = { link, card, msg: `${msg} ${link}`, html, bb, img };
   box.querySelectorAll('[data-copy]').forEach((b) => b.onclick = () => copyText(texts[b.dataset.copy], b.dataset.copy === 'link' || b.dataset.copy === 'card' ? 'Ссылка скопирована' : 'Скопировано'));
+}
+
+// Ссылка на свою карточку не исчезает после перезагрузки; для гостя помощь
+// хранится на сервере и привязана к уже существующей cookie gid.
+async function loadMyHelp(d) {
+  const box = $('#myHelp');
+  if (!box) return;
+  let r;
+  try { r = await api(`/debts/${d.id}/my-help`); } catch { return; }
+  if (current !== d || !box.isConnected) return;
+  if (!r.receipts?.length) { box.hidden = true; box.replaceChildren(); return; }
+  const rows = r.receipts;
+  const pending = rows.some((r) => r.status === 'flag');
+  box.innerHTML = `<div class="my-help-head"><b>Моя помощь</b>${pending ? '<button type="button" class="linkbtn inline" id="myHelpRefresh">Обновить статус</button>' : ''}</div>
+    ${rows.map((r) => `<div class="my-help-row"><div><b>${rub(r.amount)} ₽</b><span>${r.status === 'ok' ? 'Чек принят' : r.status === 'flag' ? 'Чек на проверке' : 'Зачисление отменено'}</span></div>
+      ${r.status === 'ok' ? `<button type="button" class="btn ghost" data-help-share="${r.id}">Поделиться</button>` : ''}</div>`).join('')}
+    ${pending ? '<small>После подтверждения чека здесь появится карточка для публикации.</small>' : ''}`;
+  box.hidden = false;
+  box.querySelectorAll('[data-help-share]').forEach((b) => b.onclick = async () => {
+    // Перед новой публикацией заново проверяем статус: зачисление могло быть отменено.
+    b.disabled = true;
+    try {
+      const latest = await api(`/debts/${d.id}/my-help`);
+      const receipt = latest.receipts.find((r) => String(r.id) === b.dataset.helpShare);
+      if (!b.isConnected || current !== d) return;
+      if (receipt?.status === 'ok') await openShare({ kind: 'paid', amount: receipt.amount });
+      else { toast('Чек больше не подтверждён'); loadMyHelp(d); }
+    } catch (e) { toast(e.message); }
+    finally { b.disabled = false; }
+  });
+  if ($('#myHelpRefresh')) $('#myHelpRefresh').onclick = () => loadMyHelp(d);
 }
 
 /* ---------- Перевод на карту автора + PDF-чек ---------- */
@@ -726,7 +778,7 @@ $('#xferSubmit').onclick = async () => {
     const wish = ($('#wish')?.value || '').trim();
     const r = await api(`/debts/${xferDebt.id}/receipt`, wish ? { pdf: xferPdf, amount: sum, wish } : { pdf: xferPdf, amount: sum });
     closeXfer(); btn.disabled = false; btn.textContent = 'Отправить чек';
-    afterPaid({ debt: r.debt, amount: r.paid, earnedPost: r.earnedPost, guest: r.guest });
+    afterPaid({ debt: r.debt, amount: r.paid, earnedPost: r.earnedPost, guest: r.guest, receiptStatus: r.receiptStatus });
   } catch (err) {
     $('#xferErr').textContent = err.message;
     btn.disabled = false; btn.textContent = 'Отправить чек';
@@ -891,12 +943,15 @@ async function adminView() {
   if (!me.admin) { history.replaceState(null, '', '/'); return randomDebt(); }
   view.innerHTML = `
     <h1 class="page-h display">Админка<em>.</em></h1>
+    <p class="adm-state">Статистика по московскому времени · сутки с 00:00 до 00:00 (UTC+3)</p>
     <form class="adm-find" id="admFind">
       <input class="field" name="email" type="email" placeholder="Почта пользователя" autocomplete="off" required>
       <button class="btn">Найти</button>
     </form>
     <div class="err" id="admErr"></div>
     <div id="admUser"></div>
+    <div class="section-h adm-sec">Посещаемость</div>
+    <section id="admTraffic" aria-label="Посещаемость сайта"><p class="adm-state">Загружаем посещаемость…</p></section>
     <div class="section-h adm-sec">Ёлка желаний <span class="adm-count" id="admTreeN"></span></div>
     <section id="admTree" aria-label="Ёлка желаний"></section>
     <div class="section-h adm-sec">Оплаты</div>
@@ -928,7 +983,7 @@ async function adminView() {
     const u = r.user; email = u.email;
     $('#admUser').innerHTML = `
       <div class="adm-card">
-        <div class="adm-head"><b>${esc(u.name)}</b><span>${esc(u.email)} · #${u.id} · с ${new Date(u.created_at).toLocaleDateString('ru-RU')}</span></div>
+        <div class="adm-head"><b>${esc(u.name)}</b><span>${esc(u.email)} · #${u.id} · с ${new Date(u.created_at).toLocaleDateString('ru-RU', { timeZone: 'Europe/Moscow' })}</span></div>
         <div class="adm-grid">
           <div><b>${u.fees}</b><span>прав выложить долг</span></div>
           <div><b>${rub(u.credit)} ₽</b><span>баланс к праву (из ${rub(r.fee)} ₽)</span></div>
@@ -996,16 +1051,16 @@ async function adminView() {
   // --- список долгов
   const st = { sort: 'paid', status: 'all', q: '' };
   const HID = { 1: 'скрыт админом', 2: 'скрыт жалобами', 3: 'автор удалил аккаунт' };
-  const day = (t) => new Date(t).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+  const day = (t) => new Date(t).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   const loadDebts = async () => {
     const p = new URLSearchParams(st).toString();
     let r; try { r = await api('/admin/debts?' + p); } catch (e) { $('#admList').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
     const s = r.summary;
     $('#admSum0').innerHTML = [
       [`${rub(s.raised)} ₽`, `собрано всего · ${rub(s.payments)} переводов`],
-      [`+${rub(s.raisedDay)} ₽`, `за сутки · ${rub(s.paymentsDay)} переводов`],
+      [`+${rub(s.raisedDay)} ₽`, `сегодня (МСК) · ${rub(s.paymentsDay)} переводов`],
       [rub(s.debts), `долгов · открыто ${rub(s.open || 0)} · закрыто ${rub(s.closed || 0)}`],
-      [rub(s.users), `пользователей · +${rub(s.usersDay)} за сутки`],
+      [rub(s.users), `пользователей · +${rub(s.usersDay)} сегодня (МСК)`],
     ].map(([b, t]) => `<div><b>${b}</b><span>${t}</span></div>`).join('');
     $('#admList').innerHTML = r.rows.length ? r.rows.map((d, i) => {
       const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
@@ -1017,7 +1072,7 @@ async function adminView() {
           <div class="bar"><i data-w="${pct}"></i></div>
           <div class="adm-meta">
             <span><b>${rub(d.paid)} ₽</b> из ${rub(d.amount)} ₽${left ? ` · осталось ${rub(left)} ₽` : ' · <span class="zero">в ноль.</span>'}</span>
-            <span>${d.helpers} чел. · ${d.payments} перев.${d.day ? ` · <b class="adm-up">+${rub(d.day)} ₽ за сутки</b>` : ''}</span>
+            <span>${d.helpers} чел. · ${d.payments} перев.${d.day ? ` · <b class="adm-up">+${rub(d.day)} ₽ сегодня</b>` : ''}</span>
             <span>создан ${day(d.created_at)}${d.last_at ? ` · последний перевод ${day(d.last_at)}` : ''}</span>
             <span>${d.card ? `карта ${fmtCard(d.card)}` : '<b class="adm-warn">без карты</b>'}${d.hidden ? ` · <b class="adm-warn">${HID[d.hidden] || 'скрыт'}</b>` : ''}</span>
           </div>
@@ -1035,6 +1090,63 @@ async function adminView() {
   });
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
   let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
+  // Посещаемость: разные видимые вкладки и визиты по московским суткам.
+  const trafficBox = $('#admTraffic');
+  const yearDay = (value) => value.split('-').reverse().join('.');
+  const shortDay = (value) => yearDay(value).slice(0, 5);
+  const countText = (v) => v == null ? '—' : rub(v);
+  async function loadTraffic() {
+    try {
+      const r = await api('/admin/traffic');
+      if (!trafficBox.isConnected) return;
+      const rows = r.days, now = rows.at(-1), prev = rows.at(-2);
+      const observed = rows.filter(d => d.visits != null);
+      const total = observed.reduce((sum, d) => sum + d.visits, 0);
+      const max = Math.max(1, ...observed.map(d => d.visits));
+      trafficBox.innerHTML = `
+        <div class="adm-sum traffic-sum">
+          <div><b>${countText(now.visits)}</b><span>визитов сегодня · ${shortDay(now.date)}</span></div>
+          <div><b>${countText(now.tabs)}</b><span>разных вкладок сегодня</span></div>
+          <div><b>${countText(prev.visits)}</b><span>визитов вчера · ${shortDay(prev.date)}</span></div>
+          <div><b>${countText(observed.length ? total : null)}</b><span>визитов за ${observed.length} из 30 дней</span></div>
+        </div>
+        <div class="traffic-detail">
+          <div class="traffic-top"><b>Последние 30 календарных дней · МСК</b>
+            <button type="button" class="chip" id="trafficRefresh">Обновить</button></div>
+          <div class="traffic-legend"><span>Визиты</span><span>Разные вкладки</span></div>
+          <div class="traffic-chart-scroll"><div class="traffic-chart" aria-label="Посещаемость по дням">${rows.map((d, i) => {
+            const label = `${yearDay(d.date)}: ${d.visits == null ? 'нет данных' : `${rub(d.visits)} визитов, ${rub(d.tabs)} вкладок`}`;
+            return `<button type="button" data-i="${i}" aria-label="${esc(label)}" title="${esc(label)}" class="traffic-day${d.visits == null ? ' unavailable' : ''}" ${d.visits == null ? 'disabled' : ''}>
+              <span class="traffic-bars"><i data-h="${(d.visits || 0) / max * 100}"></i><i data-h="${(d.tabs || 0) / max * 100}"></i></span>
+              <small>${i % 5 === 0 || i === rows.length - 1 ? shortDay(d.date) : ' '}</small>
+            </button>`;
+          }).join('')}</div></div>
+          <p class="traffic-pick" aria-live="polite"></p>
+          <div class="traffic-table"><table><thead><tr><th scope="col">Дата</th><th scope="col">Визиты</th><th scope="col">Вкладки</th></tr></thead>
+            <tbody>${rows.slice().reverse().map(d => `<tr><th scope="row">${yearDay(d.date)}${d.partial ? ' <small>неполный день</small>' : ''}</th><td>${countText(d.visits)}</td><td>${countText(d.tabs)}</td></tr>`).join('')}</tbody></table></div>
+          <p class="adm-state">Сбор начался ${day(r.startedAt)} МСК. До этой даты — нет данных (—), не ноль. Учитываются сигналы, полученные сервером от видимых вкладок основного сайта и ёлки желаний, кроме авторизованных администраторов и распознанных роботов.</p>
+          <p class="adm-state">Визит — первая активность за день или возврат после 30 минут без активности. Разные вкладки — отдельные случайные метки за день, не уникальные люди и не просмотры страниц.</p>
+          ${rows.some(d => d.capped) ? '<p class="adm-state adm-warn">Достигнут суточный лимит учёта 500 000 разных вкладок. Часть визитов могла не попасть в статистику.</p>' : ''}
+        </div>`;
+      const pick = trafficBox.querySelector('.traffic-pick');
+      const select = (d) => { pick.textContent = `${yearDay(d.date)} · ${countText(d.visits)} визитов · ${countText(d.tabs)} вкладок${d.partial ? ' · неполный день' : ''}`; };
+      select(now);
+      trafficBox.querySelectorAll('.traffic-day:not(:disabled)').forEach((b) => {
+        const d = rows[Number(b.dataset.i)];
+        b.onclick = b.onmouseenter = b.onfocus = () => select(d);
+      });
+      trafficBox.querySelectorAll('i[data-h]').forEach(i => { i.style.height = i.dataset.h + '%'; });
+      const chartScroll = trafficBox.querySelector('.traffic-chart-scroll');
+      chartScroll.scrollLeft = chartScroll.scrollWidth;
+      trafficBox.querySelector('#trafficRefresh').onclick = loadTraffic;
+    } catch (err) {
+      if (trafficBox.isConnected) {
+        trafficBox.innerHTML = `<p class="err">${esc(err.message)}</p><button class="btn ghost" type="button">Повторить</button>`;
+        trafficBox.querySelector('button').onclick = loadTraffic;
+      }
+    }
+  }
+  loadTraffic();
   // Ёлка желаний
   const treeBox = $('#admTree');
   const stages = { waiting: 'Ждут Санту', reserved: 'Забронировано', sent: 'В пути', received: 'Получено' };
@@ -1094,20 +1206,20 @@ async function adminView() {
     const conv = r.funnel.started ? Math.round(r.funnel.paid / r.funnel.started * 100) : 0;
     const per = (k, t) => `<div class="ap-card"><span>${t}</span><b>${rub(P[k].sum)} ₽</b><em>${P[k].n} ${plural(P[k].n, 'оплата', 'оплаты', 'оплат')}</em></div>`;
     $('#admPay').innerHTML = `${r.on ? '' : '<p class="adm-state">Эквайринг не подключён — нет ключей Т-Банка в vnol.env</p>'}
-      <div class="ap-grid">${per('today', 'За сутки')}${per('week', 'За 7 дней')}${per('month', 'За 30 дней')}${per('all', 'За всё время')}</div>
+      <div class="ap-grid">${per('today', 'Сегодня · МСК')}${per('week', '7 календ. дней')}${per('month', '30 календ. дней')}${per('all', 'За всё время')}</div>
       <div class="ap-split">
         ${['post', 'verify', 'threads', 'tip', 'winter'].map((k) => `<div class="ap-kind"><div><b>${KIND[k]}</b><span>${r.prices[k] ? `${rub(r.prices[k])} ₽` : 'по желанию'}</span></div>
           <p>${rub(P.all[k].sum)} ₽ · ${P.all[k].n} ${plural(P.all[k].n, 'оплата', 'оплаты', 'оплат')}</p>
           <i class="ap-bar"><u data-w="${P.all.sum ? P.all[k].sum / P.all.sum * 100 : 0}"></u></i></div>`).join('')}
       </div>
       <div class="ap-facts">
-        <span>Конверсия в оплату (30 дн): <b>${conv}%</b> <small>${r.funnel.paid} из ${r.funnel.started}</small></span>
+        <span>Конверсия в оплату (30 календ. дней): <b>${conv}%</b> <small>${r.funnel.paid} из ${r.funnel.started}</small></span>
         <span>Ждут проверки: <b>${r.pendingVerify}</b></span>
         <span>Оплачено, но долг не выложен: <b>${r.unusedPosts}</b></span>
         <span>Возвраты: <b>${r.refunds.n}</b> <small>${rub(r.refunds.sum)} ₽</small></span>
       </div>
       <div class="ap-chartbox">
-        <div class="adm-chips" id="apTabs"><button class="chip on" data-v="day">По дням · 30 дн</button><button class="chip" data-v="hour">По часам · 48 ч</button><button class="chip" data-v="hod">Время суток · 30 дн</button></div>
+        <div class="adm-chips" id="apTabs"><button class="chip on" data-v="day">По дням · 30 дн</button><button class="chip" data-v="hour">По часам · 48 ч</button><button class="chip" data-v="hod">Время суток · 30 дн</button><span class="adm-state">МСК</span></div>
         <div class="ap-legend"><span class="ap-lp">Публикации</span><span class="ap-lv">Проверки</span><span class="ap-lt">Бейджи Threads</span><span class="ap-lg">Чаевые</span><span class="ap-lw">Ёлка</span></div>
         <div class="ap-chart" id="apChart"></div>
         <div class="ap-pick" id="apPick"></div>
@@ -1199,7 +1311,7 @@ async function adminView() {
   const paintEntry = (r) => {
     const b = r.boost;
     const imp = b && b.mode === 'important';
-    const until = b ? new Date(b.until).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
+    const until = b ? new Date(b.until).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' }) + ' МСК' : '';
     const mskNow = new Date(r.now + 3 * 36e5), toMidnight = Math.max(0.5, Math.round((24 - mskNow.getUTCHours() - mskNow.getUTCMinutes() / 60) * 2) / 2);
     $('#admEntry').innerHTML = (b
       ? `<p class="adm-state"><b>Сейчас: 100% первой помощи → ${imp ? '«Важная помощь» (выбор сообщества)' : ''} ${b.id ? `<a href="#/d/${b.id}">долг №${b.id}</a>` : '— нет подходящего долга'}</b>${b.title ? ` · «${esc(b.title)}» · собрано ${rub(b.paid)} из ${rub(b.amount)} ₽` : ''}<br>до ${until} (осталось ${fmtLeft(b.until - r.now)}), потом — обычный режим${imp ? '. Закроется долг — автоматически перейдём к следующему по голосам' : ''}</p>`
@@ -1239,7 +1351,7 @@ $('#delAccForm').onsubmit = async (e) => {
 
 /* ---------- «Похвастаться»: картинка для сторис Instagram / Threads ---------- */
 const shareDlg = $('#share');
-let shareData = null;
+let shareData = null, shareFile = null, shareSequence = 0;
 const SITE = location.host.replace(/^www\./, '');
 
 // Переносит текст по словам в заданную ширину, не больше maxLines строк
@@ -1259,10 +1371,14 @@ function fitFont(ctx, text, weight, family, max, width) {
   do { ctx.font = `${weight} ${size}px ${family}`; size -= 6; } while (ctx.measureText(text).width > width && size > 40);
   return size + 6;
 }
-async function drawCard({ kind, amount, debt, stats }) {
+async function drawCard({ kind, amount, debt, stats, progress }, seq) {
   const c = $('#shareCanvas'), ctx = c.getContext('2d'), W = 1080, H = 1920, P = 96;
-  try { await Promise.all(['600 100px Unbounded', '500 100px Unbounded', '500 40px Inter', '400 40px Inter'].map((f) => document.fonts.load(f))); } catch {}
+  try { await Promise.all(['600 100px Unbounded', '500 100px Unbounded', '500 40px Inter', '400 40px Inter'].map((f) => document.fonts.load(f, 'в ноль. Я помог незнакомцу ₽ 0123456789'))); } catch {}
+  if (seq !== shareSequence || !shareDlg.open) return;
   ctx.clearRect(0, 0, W, H);
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+  if (kind === 'paid' || kind === 'own') return drawParticipationCard(ctx, { kind, amount, progress }, W, H, P);
   ctx.fillStyle = '#f8f7f3'; ctx.fillRect(0, 0, W, H);
   const glow = ctx.createRadialGradient(W * 0.9, 120, 0, W * 0.9, 120, 900);
   glow.addColorStop(0, 'rgba(31,163,91,.28)'); glow.addColorStop(1, 'rgba(31,163,91,0)');
@@ -1320,6 +1436,75 @@ async function drawCard({ kind, amount, debt, stats }) {
   const t2 = kind === 'other' && !closed ? 'любая сумма от 10 ₽ — уже помощь' : kind === 'own' && !closed ? 'помоги закрыть — любая сумма от 10 ₽' : kind === 'new' ? 'любая сумма от 10 ₽ — уже помощь' : 'помоги и ты — от 10 ₽, без регистрации';
   ctx.fillText(t2, (W - ctx.measureText(t2).width) / 2, H - 100);
 }
+// Карточки участников: без имени, истории долга, номера карты и скриншота чека.
+// У донора только подтверждённая сумма и сайт. У автора — текущий проверенный
+// прогресс и публичный адрес его истории (ссылка с ref остаётся в подписи).
+function drawParticipationCard(ctx, { kind, amount, progress }, W, H, P) {
+  const donor = kind === 'paid', p = progress || {}, paid = donor ? amount : p.paid;
+  const closed = !donor && !p.pending && !p.closedEarly && p.amount > 0 && paid >= p.amount;
+  const pct = donor ? 0 : Math.min(100, Math.floor(100 * (paid || 0) / (p.amount || 1)));
+  const bg = donor ? '#151a16' : '#f8f7f3', ink = donor ? '#fffdf7' : '#141512';
+  const muted = donor ? '#b5c9bb' : '#5f6d60', green = donor ? '#a6f2b1' : '#13773f';
+  const pale = donor ? '#26382d' : '#e4f2e7', accent = '#1fa35b';
+  const width = W - P * 2;
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  const glow = ctx.createRadialGradient(W, 160, 0, W, 160, 900);
+  glow.addColorStop(0, donor ? 'rgba(31,163,91,.34)' : 'rgba(31,163,91,.22)');
+  glow.addColorStop(1, 'rgba(31,163,91,0)'); ctx.fillStyle = glow; ctx.fillRect(0, 0, W, H);
+  // Фирменный логотип с точкой.
+  ctx.fillStyle = ink; ctx.font = '600 60px Unbounded, sans-serif'; ctx.fillText('в ноль', P, 190);
+  const logoW = ctx.measureText('в ноль').width;
+  ctx.fillStyle = accent; ctx.beginPath(); ctx.arc(P + logoW + 18, 180, 12, 0, Math.PI * 2); ctx.fill();
+
+  // Небольшой знак «проверено»/«мой прогресс» перед крупной типографикой.
+  const badge = donor ? 'ЧЕК ПРИНЯТ' : 'МОЙ ПРОГРЕСС';
+  ctx.font = '500 35px Inter, sans-serif';
+  const bw = ctx.measureText(badge).width + 112;
+  ctx.fillStyle = pale; roundRect(ctx, P, 288, bw, 78, 39); ctx.fill();
+  ctx.fillStyle = green; ctx.beginPath(); ctx.arc(P + 40, 327, 12, 0, Math.PI * 2); ctx.fill();
+  ctx.fillText(badge, P + 68, 340);
+
+  const lines = donor ? ['Я помог', 'незнакомцу.'] : (p.closedEarly ? ['Мой долг', 'закрыт досрочно.'] : closed ? ['Мой долг', 'в ноль.'] : ['Мой долг', 'ближе к нулю.']);
+  ctx.fillStyle = ink;
+  const fs = Math.min(...lines.map((t) => fitFont(ctx, t, 600, 'Unbounded, sans-serif', 96, width)));
+  ctx.font = `600 ${fs}px Unbounded, sans-serif`;
+  lines.forEach((l, i) => ctx.fillText(l, P, 510 + i * 135, width));
+
+  // Главное число — один чёткий акцент, без плюса/обещаний.
+  const number = donor ? rub(paid) + ' ₽' : pct + '%';
+  const numberSize = fitFont(ctx, number, 600, 'Unbounded, sans-serif', 245, width);
+  ctx.font = `600 ${numberSize}px Unbounded, sans-serif`;
+  ctx.fillStyle = green;
+  ctx.fillText(number, P, 1000, width);
+  ctx.fillStyle = muted; ctx.font = '400 48px Inter, sans-serif';
+  ctx.fillText(donor ? 'зачтено в счёт чужого долга' : 'погашено по учтённой помощи', P, 1090, width);
+
+  if (donor) {
+    ctx.fillStyle = pale; roundRect(ctx, P, 1190, width, 198, 40); ctx.fill();
+    ctx.fillStyle = green; ctx.font = '500 51px Inter, sans-serif'; ctx.fillText('Маленькая сумма.', P + 48, 1268, width - 96);
+    ctx.fillStyle = ink; ctx.font = '500 51px Inter, sans-serif'; ctx.fillText('Большое дело.', P + 48, 1330, width - 96);
+  } else {
+    ctx.fillStyle = '#e1e8df'; roundRect(ctx, P, 1185, width, 30, 15); ctx.fill();
+    if (pct > 0) { ctx.fillStyle = accent; roundRect(ctx, P, 1185, width * Math.min(1, paid / p.amount), 30, 15); ctx.fill(); }
+    const received = `Собрано ${rub(paid)} ₽ из ${rub(p.amount)} ₽`;
+    ctx.fillStyle = ink; ctx.font = `600 ${fitFont(ctx, received, 600, 'Inter, sans-serif', 54, width)}px Inter, sans-serif`;
+    ctx.fillText(received, P, 1300, width);
+    const note = p.closedEarly ? 'Остальное автор закрыл сам или долг списали' : closed ? 'Спасибо всем, кто помог!' : 'Не учитываем чеки, которые ждут проверки';
+    ctx.fillStyle = muted; ctx.font = '400 39px Inter, sans-serif'; ctx.fillText(note, P, 1370, width);
+  }
+
+  // URL виден и в скриншоте. Для автора — только адрес уже публичной истории.
+  const cta = !donor && !closed && !p.closedEarly ? 'Помоги закрыть до конца' : 'Помоги и ты';
+  ctx.fillStyle = ink; ctx.font = '500 48px Inter, sans-serif'; ctx.fillText(cta, P, 1515, width);
+  ctx.fillStyle = donor ? '#a6f2b1' : '#141512'; roundRect(ctx, P, 1570, width, 145, 72); ctx.fill();
+  ctx.fillStyle = donor ? '#141512' : '#ffffff';
+  const link = donor ? SITE : `${SITE}/d/${p.id}`;
+  ctx.font = `500 ${fitFont(ctx, link, 500, 'Unbounded, sans-serif', 50, width - 80)}px Unbounded, sans-serif`;
+  ctx.fillText(link, (W - ctx.measureText(link).width) / 2, 1660, width - 80);
+  ctx.fillStyle = muted; ctx.font = '400 39px Inter, sans-serif';
+  ctx.fillText('От 10 ₽ · напрямую · без регистрации', P, 1810, width);
+}
+
 // Карточка «Важная помощь»: тёмная, розовая — история, которую выбрало сообщество
 function drawImportant(ctx, debt, W, H, P) {
   const PINK = '#ff7aa8', GREEN = '#4ade80';
@@ -1417,42 +1602,110 @@ function drawStats(ctx, s, W, H, P) {
 function roundRect(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.roundRect ? ctx.roundRect(x, y, w, h, r) : ctx.rect(x, y, w, h); }
 
 function shareText() {
-  const { kind, amount, debt, stats } = shareData;
+  const { kind, amount, debt, stats, progress } = shareData;
+  const tracked = (path, campaign, referral) => {
+    const url = new URL(path, location.origin);
+    if (referral) url.searchParams.set('r', referral);
+    url.searchParams.set('utm_source', 'share');
+    url.searchParams.set('utm_medium', 'organic');
+    url.searchParams.set('utm_campaign', campaign);
+    return url.href;
+  };
+  if (kind === 'paid') return {
+    text: `Я помог незнакомцу на ${rub(amount)} ₽ через «в ноль.». Давайте помогать друг другу — даже 10 ₽ имеют значение.`,
+    url: tracked('/', 'help_card')
+  };
+  if (kind === 'own') {
+    const p = progress, sum = `Собрано ${rub(p.paid)} ₽ из ${rub(p.amount)} ₽`;
+    return { text: p.closedEarly ? `Мой долг закрыт досрочно. ${sum}. Спасибо тем, кто помог!`
+      : p.paid >= p.amount && !p.pending ? 'Мой долг закрыт в ноль! Спасибо всем, кто помог 💚'
+      : `Мой долг ближе к нулю. ${sum}. Помогите закрыть до конца.`,
+      url: tracked(`/d/${p.id}`, 'progress_card', p.referral) };
+  }
   if (kind === 'stats') return { text: `На «в ноль.» вместе уже собрали ${rub(stats.raised)} ₽ — ${rub(stats.donations)} ${plural(stats.donations, 'пожертвование', 'пожертвования', 'пожертвований')}, ${rub(stats.debtsClosed)} ${plural(stats.debtsClosed, 'долг закрыт', 'долга закрыто', 'долгов закрыто')} в ноль 💚`, url: `${location.origin}/stats` };
   const url = `${location.origin}/d/${debt.id}`;
   if (kind === 'important') return { text: `${debt.goal ? 'Цель дня' : 'Важная помощь'} на «в ноль.»: сообщество выбрало историю «${debt.title}» — закрываем её вместе. Осталось ${rub(Math.max(0, debt.amount - debt.paid))} ₽, любая сумма от 10 ₽ 💗`, url };
-  const t = kind === 'own' ? (debt.paid >= debt.amount ? `Мой долг закрыт в ноль! Спасибо всем, кто помог 💚`
-      : `Мне уже помогли ${debt.helpers || ''} ${plural(debt.helpers || 0, 'человек', 'человека', 'человек')} — собрано ${rub(debt.paid)} ₽ из ${rub(debt.amount)} ₽. Помогите закрыть до конца 🙏`.replace('  ', ' '))
-    : kind === 'other' ? (debt.paid >= debt.amount ? `Этот долг закрыли в ноль всем миром 🎉 «${debt.title}»` : `Помогите закрыть долг «${debt.title}» — осталось ${rub(Math.max(0, debt.amount - debt.paid))} ₽. Любая сумма от 10 ₽ 🙏`)
-    : kind === 'new' ? `Выложил свой долг на «в ноль.» — помогите закрыть, любая сумма от 10 ₽ 🙏`
-    : debt.paid >= debt.amount ? `Закрыл чужой долг в ноль на «в ноль.» 🎉` : `Помог закрыть чужой долг на ${rub(amount)} ₽ на «в ноль.» 💚 Присоединяйся`;
+  const t = kind === 'other' ? (debt.paid >= debt.amount ? `Этот долг закрыли в ноль всем миром 🎉 «${debt.title}»` : `Помогите закрыть долг «${debt.title}» — осталось ${rub(Math.max(0, debt.amount - debt.paid))} ₽. Любая сумма от 10 ₽ 🙏`)
+    : `Выложил свой долг на «в ноль.» — помогите закрыть, любая сумма от 10 ₽ 🙏`;
   return { text: t, url };
 }
-async function openShare(data) {
-  shareData = data;
-  $('#shareTitle').textContent = data.kind === 'new' ? 'Расскажи друзьям' : data.kind === 'own' ? 'Поделись успехом' : data.kind === 'other' || data.kind === 'important' ? 'Расскажи друзьям' : data.kind === 'stats' ? 'Поделись статистикой' : 'Похвастайся';
-  $('#shareReason').textContent = data.kind === 'paid' || data.kind === 'stats' ? 'Выложи в сторис — пусть и другие помогут.' : 'Выложи в сторис — так долг закроется быстрее.';
-  const canFiles = !!(navigator.canShare && navigator.canShare({ files: [new File([''], 'a.png', { type: 'image/png' })] }));
-  $('#shareNative').hidden = !canFiles;
-  $('#shareHint').hidden = canFiles;
-  if (!shareDlg.open) shareDlg.showModal();
-  await drawCard(data);
+function canShareNative(payload) {
+  if (typeof navigator.share !== 'function') return false;
+  try {
+    return typeof navigator.canShare === 'function' ? navigator.canShare(payload) : !payload.files;
+  } catch { return false; }
 }
-const cardBlob = () => new Promise((res) => $('#shareCanvas').toBlob(res, 'image/png'));
-$('#shareNative').onclick = async () => {
+function nativePayload() {
   const { text, url } = shareText();
-  const file = new File([await cardBlob()], 'v-nol.png', { type: 'image/png' });
-  try { await navigator.share({ files: [file], text: `${text} ${url}` }); } catch {}
+  if (shareFile && canShareNative({ files: [shareFile], text, url })) return { files: [shareFile], text, url };
+  if (shareFile && canShareNative({ files: [shareFile], text: text + '\n' + url })) return { files: [shareFile], text: text + '\n' + url };
+  return { text, url };
+}
+const setShareStatus = (msg = '') => { $('#shareStatus').textContent = msg; };
+async function openShare(data) {
+  const seq = ++shareSequence;
+  shareData = data; shareFile = null;
+  const { text, url } = shareText();
+  $('#shareTitle').textContent = data.kind === 'paid' ? 'Ты помог!' : data.kind === 'own' ? 'Мой прогресс' : data.kind === 'stats' ? 'Поделись статистикой' : 'Расскажи друзьям';
+  $('#shareReason').textContent = data.kind === 'paid' ? 'Расскажи о своём поступке. Имя получателя и чек не попадут в карточку.'
+    : data.kind === 'own' ? 'Без имени и реквизитов на картинке. Ссылка ведёт на твой публичный долг.' : 'Поделись карточкой и ссылкой — пусть и другие узнают про «в ноль».';
+  $('#sharePrivacy').textContent = data.kind === 'own' && data.progress.pending ? 'В прогрессе не учтено ' + rub(data.progress.pending) + ' ₽: чеки пока на проверке.' : '';
+  $('#shareCaption').value = text + '\n' + url;
+  $('#shareCanvas').hidden = true;
+  $('#shareLoading').hidden = false;
+  $('#shareSave').disabled = true;
+  $('#shareNative').hidden = true;
+  setShareStatus();
+  if (!shareDlg.open) shareDlg.showModal();
+
+  try {
+    await drawCard(data, seq);
+    if (seq !== shareSequence || !shareDlg.open) return;
+    $('#shareCanvas').hidden = false;
+    const blob = await new Promise((resolve) => $('#shareCanvas').toBlob(resolve, 'image/png'));
+    if (seq !== shareSequence || !shareDlg.open) return;
+    if (!blob || !blob.size) throw new Error('PNG не создан');
+    shareFile = new File([blob], `v-nol-${data.kind === 'paid' ? 'help' : data.kind === 'own' ? 'progress' : data.kind}.png`, { type: 'image/png' });
+    $('#shareSave').disabled = false;
+  } catch {
+    if (seq !== shareSequence || !shareDlg.open) return;
+    setShareStatus('Не удалось подготовить PNG. Можно поделиться текстом и ссылкой.');
+  } finally {
+    if (seq === shareSequence && shareDlg.open) {
+      $('#shareLoading').hidden = true;
+      const payload = nativePayload();
+      $('#shareNative').hidden = !canShareNative(payload);
+      $('#shareNative').textContent = payload.files ? 'Поделиться карточкой' : 'Поделиться ссылкой';
+    }
+  }
+}
+$('#shareNative').onclick = async () => {
+  // PNG уже подготовлен; вызов Web Share синхронно следует за нажатием,
+  // чтобы не терять необходимую браузеру временную активацию пользователя.
+  const payload = nativePayload();
+  try { await navigator.share(payload); setShareStatus(''); }
+  catch (e) { if (e.name !== 'AbortError') setShareStatus('Не удалось открыть меню. Скачай картинку и скопируй текст со ссылкой.'); }
 };
 $('#shareThreads').onclick = () => {
   const { text, url } = shareText();
   window.open(`https://www.threads.net/intent/post?text=${encodeURIComponent(`${text}\n${url}`)}`, '_blank', 'noopener');
+  setShareStatus('В Threads откроется текст со ссылкой. Картинку можно скачать и прикрепить вручную.');
 };
 $('#shareSave').onclick = () => {
+  if (!shareFile) return;
   const a = document.createElement('a');
-  a.href = $('#shareCanvas').toDataURL('image/png'); a.download = `v-nol-${shareData.debt ? shareData.debt.id : 'stats'}.png`;
+  const url = URL.createObjectURL(shareFile);
+  a.href = url; a.download = shareFile.name;
   document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
+  setShareStatus('Картинка готова для сторис и постов. При желании добавь ссылку на публикацию.');
 };
+$('#shareCopy').onclick = async () => {
+  const field = $('#shareCaption');
+  try { await navigator.clipboard.writeText(field.value); setShareStatus('Текст и ссылка скопированы.'); }
+  catch { $('#shareCaptionBox').open = true; field.focus(); field.select(); setShareStatus('Текст выделен — скопируй его.'); }
+};
+shareDlg.addEventListener('close', () => { shareSequence++; shareData = null; shareFile = null; });
 $('#shareClose').onclick = () => shareDlg.close();
 shareDlg.addEventListener('click', (e) => { if (e.target === shareDlg) shareDlg.close(); });
 
@@ -1952,20 +2205,8 @@ document.addEventListener('click', (e) => {
 window.addEventListener('popstate', () => { if (!location.hash) route(); });
 loadMe().then(route); loadStats();
 
-/* ---------- Сейчас онлайн: вкладка раз в 30 секунд говорит «я тут» (случайная метка, без данных) ---------- */
-const tabId = (() => {
-  try { const v = sessionStorage.getItem('tabId'); if (v) return v; } catch {}
-  const v = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, '0')).join('');
-  try { sessionStorage.setItem('tabId', v); } catch {}
-  return v;
-})();
-async function ping() {
-  if (document.visibilityState !== 'visible') return;
-  try { const r = await api('/ping', { id: tabId }); paintOnline(r.online); } catch {}
-}
-ping();
-setInterval(ping, 30e3);
-document.addEventListener('visibilitychange', ping);
+/* ---------- Сейчас онлайн и суточная посещаемость ---------- */
+window.vnolPresence(paintOnline);
 
 /* ---------- Проверка долга администрацией (оплата картой через Т-Банк) ---------- */
 const VI = {

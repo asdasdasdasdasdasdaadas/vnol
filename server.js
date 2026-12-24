@@ -14,6 +14,7 @@ const { DatabaseSync } = require('node:sqlite');
 const { legalPage, operator, CONSENT_VERSION } = require('./legal');
 const { createPush } = require('./push');
 const { moderateReceipt, imageKind } = require('./receipt');
+const { createTraffic, moscowPeriods, moscowDate, DAY_MS, MSK_OFFSET_MS } = require('./site-analytics');
 const { renderDebt: renderOg, renderWidget } = require('./og');
 const mail = require('./mail');
 
@@ -855,9 +856,14 @@ function luhn(num) {
 
 // ---------- Сейчас онлайн ----------
 // Каждая открытая вкладка раз в 30 секунд присылает случайную метку. Храним только в памяти:
-// метка → время последнего сигнала. Ни IP, ни аккаунтов — просто счётчик.
+// метка → время последнего сигнала. Для суточной статистики сохраняются только
+// агрегаты и временные хэши вкладок по текущим московским суткам.
 const ONLINE_TTL = 75e3;
 const online = new Map();
+const traffic = createTraffic(db);
+// Встроенные браузеры мессенджеров считаем, а явные роботы/предпросмотры — нет.
+const PING_BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|vkshare|curl|wget|python|headless/i;
+setInterval(() => { try { traffic.cleanup(); } catch (err) { console.error('traffic cleanup:', err.message); } }, 36e5).unref();
 function onlineCount() {
   const cut = Date.now() - ONLINE_TTL;
   for (const [k, t] of online) if (t < cut) online.delete(k);
@@ -1129,7 +1135,13 @@ async function api(req, res, url) {
 
   if (route === 'POST /api/ping') {
     const id = String(body.id || '');
-    if (/^[a-f0-9]{16,32}$/.test(id) && (online.has(id) || online.size < 100_000)) online.set(id, Date.now());
+    if (/^[a-f0-9]{16,32}$/.test(id) && (online.has(id) || online.size < 100_000)) {
+      const now = Date.now();
+      online.set(id, now);
+      if (!isAdmin(user) && !PING_BOT_UA.test(String(req.headers['user-agent'] || ''))) {
+        try { traffic.record(id, now); } catch (err) { console.error('traffic:', err.message); }
+      }
+    }
     return send(res, 200, { online: onlineCount() });
   }
   if (route === 'GET /api/online') return send(res, 200, { online: onlineCount() });
@@ -1219,7 +1231,33 @@ async function api(req, res, url) {
     settleInvoice(invId);
     if (flagged) notify(`⚠️ <b>Чек на проверку</b> · долг №${d.id} · +${rubTg(amount)} ₽\n${tgEsc(r.reason)}\nАдминка: ${PUBLIC_URL}/#/admin`);
     const inv = db.prepare('SELECT * FROM invoices WHERE id = ?').get(invId);
-    return send(res, 200, { debt: publicDebt(d.id), paid: amount, receiptAmount: r.amount || null, earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
+    return send(res, 200, { debt: publicDebt(d.id), paid: amount, receiptAmount: r.amount || null, receiptStatus: flagged ? 'flag' : 'ok', earnedPost: earnedBy(inv), credit: creditOf(user?.id, guestId), guest: !user });
+  }
+
+
+  // История своей помощи для карточек шеринга: только владелец аккаунта или
+  // незарегистрированный отправитель с текущей cookie gid. Не отдаём чек,
+  // имя автора, номер карты или номер операции.
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/my-help$/))) {
+    const gid = !user && guestIdOf(req);
+    if (!user && !gid) return send(res, 200, { receipts: [] });
+    const where = user ? 'i.user_id = ?' : 'i.user_id IS NULL AND i.guest_id = ?';
+    const receipts = db.prepare(`SELECT r.id, r.status, i.amount, r.created_at AS createdAt
+        FROM receipts r JOIN invoices i ON i.id = r.invoice_id
+        WHERE r.debt_id = ? AND ${where}
+        ORDER BY r.id DESC LIMIT 20`).all(Number(m[1]), user ? user.id : gid);
+    return send(res, 200, { receipts });
+  }
+
+  // Автор сам решает публиковать прогресс и ссылку на свой публичный долг.
+  // Спорные зачисления уже видны на сайте, но не выдаём их за проверенную помощь.
+  if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/debts\/(\d{1,12})\/share-progress$/))) {
+    const d = user && db.prepare('SELECT id, user_id, amount, paid, orig_amount, closed_early_at FROM debts WHERE id = ? AND user_id = ? AND hidden = 0').get(Number(m[1]), user.id);
+    if (!d) return send(res, 404, { error: 'Не найдено' });
+    const pending = db.prepare("SELECT COALESCE(SUM(p.amount),0) AS sum FROM payments p JOIN receipts r ON r.invoice_id = p.invoice_id WHERE p.debt_id = ? AND r.status = 'flag'").get(d.id).sum;
+    const amount = d.closed_early_at && d.orig_amount ? d.orig_amount : d.amount;
+    return send(res, 200, { progress: { id: d.id, amount, paid: Math.min(amount, Math.max(0, d.paid - pending)), pending,
+      closedEarly: !!d.closed_early_at, referral: refCode(user.id) } });
   }
 
   // Карта для переводов: указать / сменить (только автор, с паролем)
@@ -1729,6 +1767,7 @@ async function api(req, res, url) {
   // Админка: список долгов с почтами авторов и суммами (топ по собранному, новые и т. п.)
   if (route === 'GET /api/admin/debts') {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    const now = Date.now(), dayStart = moscowPeriods(now).today;
     const sort = { paid: 'paid DESC, d.id DESC', new: 'd.id DESC', amount: 'd.amount DESC, d.id DESC', left: '(d.amount - MIN(d.paid, d.amount)) DESC, d.id DESC', last: 'last_at DESC NULLS LAST, d.id DESC' }[url.searchParams.get('sort')] || 'paid DESC, d.id DESC';
     const status = url.searchParams.get('status') || 'all';
     const where = [];
@@ -1748,15 +1787,21 @@ async function api(req, res, url) {
         (SELECT COUNT(*) FROM payments p WHERE p.debt_id = d.id) AS payments,
         (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers,
         (SELECT MAX(p.created_at) FROM payments p WHERE p.debt_id = d.id) AS last_at,
-        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.debt_id = d.id AND p.created_at > ?) AS day
+        (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.debt_id = d.id AND p.created_at >= ? AND p.created_at <= ?) AS day
       FROM debts d JOIN users u ON u.id = d.user_id
-      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${sort} LIMIT 200`).all(Date.now() - 864e5, ...args);
-    const dayAgo = Date.now() - 864e5;
+      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${sort} LIMIT 200`).all(dayStart, now, ...args);
     const sum = db.prepare(`SELECT COUNT(*) AS debts, SUM(paid < amount AND hidden = 0) AS open, SUM(paid >= amount) AS closed,
       SUM(hidden != 0) AS hidden, SUM(card IS NULL AND paid < amount) AS nocard, COALESCE(SUM(MIN(paid, amount)), 0) AS raisedAll FROM debts`).get();
-    const pay = db.prepare('SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS n, COALESCE(SUM(CASE WHEN created_at > ? THEN amount END), 0) AS day, SUM(created_at > ?) AS dayN FROM payments').get(dayAgo, dayAgo);
-    const users = db.prepare('SELECT COUNT(*) AS c, SUM(created_at > ?) AS day FROM users WHERE deleted_at IS NULL').get(dayAgo);
-    return send(res, 200, { rows, summary: { ...sum, raised: sum.raisedAll, payments: pay.n, raisedDay: pay.day, paymentsDay: pay.dayN || 0, users: users.c, usersDay: users.day || 0 } });
+    const pay = db.prepare('SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS n, COALESCE(SUM(CASE WHEN created_at BETWEEN ? AND ? THEN amount END), 0) AS day, SUM(created_at BETWEEN ? AND ?) AS dayN FROM payments').get(dayStart, now, dayStart, now);
+    const users = db.prepare('SELECT COUNT(*) AS c, SUM(created_at BETWEEN ? AND ?) AS day FROM users WHERE deleted_at IS NULL').get(dayStart, now);
+    return send(res, 200, { rows, timezone: 'Europe/Moscow', date: moscowDate(now), dayStart, now,
+      summary: { ...sum, raised: sum.raisedAll, payments: pay.n, raisedDay: pay.day, paymentsDay: pay.dayN || 0, users: users.c, usersDay: users.day || 0 } });
+  }
+
+  // Админка: анонимная посещаемость сайта по дням, включая ёлку желаний.
+  if (route === 'GET /api/admin/traffic') {
+    if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
+    return send(res, 200, traffic.daily());
   }
 
   if (route === 'GET /api/admin/winter') {
@@ -1767,25 +1812,25 @@ async function api(req, res, url) {
   // Админка: статистика оплат услуг сайта (публикация, проверка)
   if (route === 'GET /api/admin/payments') {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
-    const now = Date.now(), day = 864e5;
-    const since = { today: now - day, week: now - 7 * day, month: now - 30 * day, all: 0 };
+    const now = Date.now(), day = DAY_MS;
+    const since = moscowPeriods(now);
     const kinds = ['post', 'verify', 'threads', 'tip', 'winter'];
     const periods = {};
     for (const [k, t] of Object.entries(since)) {
-      const rows = db.prepare(`SELECT kind, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at > ? GROUP BY kind`).all(t);
+      const rows = db.prepare(`SELECT kind, COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at BETWEEN ? AND ? GROUP BY kind`).all(t, now);
       periods[k] = { n: 0, sum: 0, ...Object.fromEntries(kinds.map((x) => [x, { n: 0, sum: 0 }])) };
       for (const r of rows) { if (periods[k][r.kind]) periods[k][r.kind] = { n: r.n, sum: r.sum / 100 }; periods[k].n += r.n; periods[k].sum += r.sum / 100; }
     }
     const refunds = db.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS sum FROM admin_payments WHERE status = 'refunded'").get();
     // конверсия: сколько начатых оплат доведены до конца (за 30 дней)
-    const funnel = db.prepare("SELECT COUNT(*) AS started, COALESCE(SUM(status IN ('confirmed', 'refunded')), 0) AS paid FROM admin_payments WHERE created_at > ?").get(since.month);
+    const funnel = db.prepare("SELECT COUNT(*) AS started, COALESCE(SUM(status IN ('confirmed', 'refunded')), 0) AS paid FROM admin_payments WHERE created_at BETWEEN ? AND ?").get(since.month, now);
     const unusedPosts = db.prepare('SELECT COUNT(*) AS n FROM fees WHERE promo_id IS NOT NULL AND used_by_debt IS NULL').get().n;
     const pendingVerify = db.prepare("SELECT COUNT(*) AS n FROM debts WHERE verify_state = 'pending'").get().n;
     // ряды для графиков по московскому времени: 30 дней, 48 часов, распределение по часам суток (30 дней)
-    const msk = 3 * 36e5, hour = 36e5;
+    const msk = MSK_OFFSET_MS, hour = 36e5;
     const series = (unit, count) => {
       const cur = Math.floor((now + msk) / unit), from = (cur - count + 1) * unit - msk;
-      const rows = db.prepare("SELECT CAST((paid_at + ?) / ? AS INTEGER) AS b, kind, COUNT(*) AS n, SUM(amount) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at >= ? GROUP BY b, kind").all(msk, unit, from);
+      const rows = db.prepare("SELECT CAST((paid_at + ?) / ? AS INTEGER) AS b, kind, COUNT(*) AS n, SUM(amount) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at BETWEEN ? AND ? GROUP BY b, kind").all(msk, unit, from, now);
       return Array.from({ length: count }, (_, i) => {
         const b = cur - count + 1 + i, o = { t: b * unit, n: 0, sum: 0, post: 0, verify: 0, threads: 0, tip: 0, winter: 0 };
         for (const r of rows) if (r.b === b) { o.n += r.n; o.sum += r.sum / 100; if (r.kind in o) o[r.kind] += r.sum / 100; }
@@ -1793,11 +1838,11 @@ async function api(req, res, url) {
       });
     };
     const byDay = series(day, 30), byHour = series(hour, 48);
-    const hr = db.prepare("SELECT CAST(((paid_at + ?) % ?) / ? AS INTEGER) AS h, COUNT(*) AS n, SUM(amount) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at >= ? GROUP BY h").all(msk, day, hour, since.month);
+    const hr = db.prepare("SELECT CAST(((paid_at + ?) % ?) / ? AS INTEGER) AS h, COUNT(*) AS n, SUM(amount) AS sum FROM admin_payments WHERE status = 'confirmed' AND paid_at BETWEEN ? AND ? GROUP BY h").all(msk, day, hour, since.month, now);
     const hourOfDay = Array.from({ length: 24 }, (_, h) => { const r = hr.find((x) => x.h === h); return { h, n: r ? r.n : 0, sum: r ? r.sum / 100 : 0 }; });
     const recent = db.prepare(`SELECT id, kind, amount / 100 AS amount, status, bank_status, debt_id, user_id, created_at, paid_at FROM admin_payments
       WHERE status != 'new' OR created_at > ? ORDER BY COALESCE(paid_at, created_at) DESC LIMIT 30`).all(now - day);
-    return send(res, 200, { periods, refunds: { n: refunds.n, sum: refunds.sum / 100 }, funnel, unusedPosts, pendingVerify, byDay, byHour, hourOfDay, recent,
+    return send(res, 200, { periods, timezone: 'Europe/Moscow', date: moscowDate(now), dayStart: since.today, refunds: { n: refunds.n, sum: refunds.sum / 100 }, funnel, unusedPosts, pendingVerify, byDay, byHour, hourOfDay, recent,
       prices: { post: PUBLISH_PRICE, verify: VERIFY_PRICE, threads: THREADS_PRICE, tip: null, winter: winter.amount / 100 }, on: VERIFY_ON, paidPost: PAID_POST, now });
   }
 

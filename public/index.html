@@ -12,6 +12,7 @@
 <link rel="preload" href="/fonts/unbounded-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/fonts/fonts.css">
 <link rel="stylesheet" href="/style.css">
+<script src="/presence.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -119,16 +120,23 @@
 </dialog>
 <dialog id="share" aria-labelledby="shareTitle">
   <div class="auth-in">
-    <button class="auth-close" id="shareClose" aria-label="Закрыть">✕</button>
-    <div class="auth-h" id="shareTitle">Похвастайся</div>
-    <p class="auth-reason" id="shareReason">Выложи в сторис — так долги закрываются быстрее.</p>
-    <canvas id="shareCanvas" width="1080" height="1920" aria-label="Картинка для сторис"></canvas>
+    <button class="auth-close" id="shareClose" type="button" aria-label="Закрыть">✕</button>
+    <div class="auth-h" id="shareTitle">Поделиться</div>
+    <p class="auth-reason" id="shareReason">Поделись карточкой и ссылкой.</p>
+    <div id="shareLoading" class="share-loading">Готовим карточку…</div>
+    <canvas id="shareCanvas" width="1080" height="1920" aria-label="Картинка для сторис" hidden></canvas>
+    <p id="sharePrivacy" class="share-privacy"></p>
     <div class="share-btns">
-      <button class="btn" id="shareNative">Поделиться в сторис</button>
-      <button class="btn ghost" id="shareThreads">Threads</button>
-      <button class="btn ghost" id="shareSave">Скачать</button>
+      <button type="button" class="btn" id="shareNative" hidden>Поделиться карточкой</button>
+      <button type="button" class="btn ghost" id="shareSave" disabled>Скачать PNG</button>
+      <button type="button" class="btn ghost" id="shareThreads">Threads ↗</button>
+      <button type="button" class="btn ghost" id="shareCopy">Копировать текст и ссылку</button>
     </div>
-    <p class="auth-hint" id="shareHint">В Instagram: скачай картинку → новая сторис → выбери её из галереи.</p>
+    <details class="share-caption" id="shareCaptionBox"><summary>Текст для публикации</summary>
+      <textarea class="field" id="shareCaption" rows="4" aria-label="Текст и ссылка для публикации" readonly></textarea>
+    </details>
+    <p class="auth-hint" id="shareHint">Для Instagram скачай PNG, добавь его в сторис и вставь ссылку; в Threads картинку можно прикрепить вручную.</p>
+    <p class="share-status" id="shareStatus" role="status" aria-live="polite"></p>
   </div>
 </dialog>
 </body>

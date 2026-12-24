@@ -834,6 +834,31 @@ nav .nav-imp svg { fill: #e0457b; opacity: 1; }
 .ap-tr { display: grid; grid-template-columns: 1fr 70px 100px; padding: 6px 0; border-bottom: 1px solid rgba(20,21,18,.06); }
 .ap-tr span:not(:first-child) { text-align: right; }
 .ap-th { color: var(--muted); font-size: 12px; position: sticky; top: 0; background: #fff; }
+/* Админка: посещаемость. Суточные визиты и вкладки, не пользовательские профили. */
+.traffic-sum b { font-size: clamp(20px, 3vw, 30px); letter-spacing: -.035em; line-height: 1.35; }
+.traffic-detail { margin-top: 14px; padding: 16px; background: var(--card); border-radius: 18px; box-shadow: var(--shadow); }
+.traffic-top { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; font-size: 14px; }
+.traffic-legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 14px; font-size: 12px; color: var(--soft); }
+.traffic-legend span::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 5px; border-radius: 3px; background: var(--green); vertical-align: -1px; }
+.traffic-legend span + span::before { background: #69746d; }
+.traffic-chart-scroll { overflow-x: auto; margin-top: 12px; }
+.traffic-chart { display: grid; grid-template-columns: repeat(30, minmax(0, 1fr)); gap: 2px; min-width: 570px; height: 130px; }
+.traffic-day { display: flex; flex-direction: column; align-items: stretch; min-width: 0; border: 0; background: transparent; cursor: pointer; padding: 0; }
+.traffic-bars { flex: 1; display: flex; justify-content: center; align-items: flex-end; gap: 2px; padding: 0 1px; box-shadow: 0 1px 0 var(--line); }
+.traffic-bars i { flex: 1; min-width: 0; height: 0; border-radius: 3px 3px 0 0; background: var(--green); }
+.traffic-bars i + i { background: #69746d; }
+.traffic-day.unavailable .traffic-bars { background: repeating-linear-gradient(135deg, transparent 0 4px, #f0efea 4px 5px); cursor: default; }
+.traffic-day:not(:disabled):hover .traffic-bars, .traffic-day:focus-visible .traffic-bars { background: var(--green-soft); }
+.traffic-day small { align-self: center; white-space: nowrap; font-size: 10px; min-height: 18px; margin-top: 5px; color: var(--soft); }
+.traffic-pick { min-height: 24px; font-size: 13px; color: var(--soft); margin: 6px 0; }
+.traffic-table { max-height: 250px; overflow: auto; margin-top: 6px; }
+.traffic-table table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.traffic-table th, .traffic-table td { text-align: right; padding: 7px 4px; border-bottom: 1px solid var(--line); }
+.traffic-table th:first-child { text-align: left; font-weight: 500; }
+.traffic-table thead th { position: sticky; top: 0; color: var(--soft); background: var(--card); }
+.traffic-table small { font-weight: 400; display: inline-block; color: var(--soft); }
+.traffic-detail .adm-state { margin-top: 10px; font-size: 12px; line-height: 1.55; color: var(--soft); }
+@media (max-width: 600px) { .traffic-detail { padding: 12px; } .traffic-day small { font-size: 9px; } }
 /* админка: модерация по одной карточке */
 .mv-card { padding: 18px; border-radius: 18px; background: #fff; border: 1px solid rgba(20,21,18,.08); }
 .mv-top { display: flex; justify-content: space-between; font-size: 13px; color: var(--muted); }
@@ -1102,3 +1127,26 @@ dialog.edit-dlg[open] { animation: rise .35s cubic-bezier(.2,.8,.2,1); }
 #admTree .adm-main { overflow-wrap: anywhere; }
 @media (max-width: 560px) { #admTree .adm-debt img { display: none; } }
 #admTree summary { cursor: pointer; font-weight: 600; padding: 8px 0; }
+
+/* Вирусные карточки и приватная история своей помощи */
+#share .auth-in { padding: 22px clamp(18px, 4vw, 28px); }
+#share .auth-h { font-size: clamp(21px, 4vw, 27px); }
+#share .auth-reason { font-size: 13px; margin: 6px 24px 4px 0; }
+#shareCanvas { height: min(41dvh, 400px); max-width: 100%; width: auto; object-fit: contain; margin: 12px auto; }
+.share-btns { gap: 8px; }
+.share-btns .btn { padding: 0 12px; font-size: 14px; min-height: 44px; height: auto; }
+.share-btns #shareCopy, .share-btns #shareNative { grid-column: 1 / -1; min-height: 46px; }
+.share-loading { height: min(41dvh, 400px); display: grid; place-items: center; color: var(--muted); font-size: 14px; }
+.share-privacy, .share-status { color: var(--green-deep); font-size: 12px; margin: 10px 0; line-height: 1.35; text-align: center; }
+.share-privacy:empty, .share-status:empty { display: none; }
+#shareHint { font-size: 12px; margin: 10px 0 0; }
+.share-caption { margin-top: 10px; font-size: 13px; color: var(--muted); }
+.share-caption summary { cursor: pointer; text-align: center; padding: 5px 0; color: var(--green-deep); }
+.share-caption textarea { display: block; margin-top: 6px; width: 100%; resize: vertical; font-size: 13px; padding: 12px; }
+.my-help { margin: 18px auto 0; padding: 14px 16px; width: min(100%, 490px); text-align: left; border-radius: 18px; background: var(--card); box-shadow: var(--shadow); }
+.my-help-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 14px; }
+.my-help-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; }
+.my-help-row>div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 10px; min-width: 0; }
+.my-help-row span, .my-help small { color: var(--muted); font-size: 12px; }
+.my-help small { display: block; margin-top: 12px; line-height: 1.35; }
+.my-help-row .btn { height: 38px; padding: 0 12px; font-size: 13px; white-space: nowrap; }
