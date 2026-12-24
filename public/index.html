@@ -2,30 +2,70 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
-<meta name="theme-color" content="#f8f7f3">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f5f5f7">
 <!--SEO-->
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/site.webmanifest">
 <link rel="preload" href="/fonts/unbounded-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/inter-cyrillic.woff2" as="font" type="font/woff2" crossorigin>
+<script src="/theme.js?v=11.4"></script>
 <link rel="stylesheet" href="/fonts/fonts.css">
-<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/style.css?v=11.4">
+<link rel="stylesheet" href="/swipe.css?v=11.4">
+<link rel="stylesheet" href="/theme.css?v=11.4">
+<link rel="stylesheet" href="/admin.css?v=11.4">
+<link rel="stylesheet" href="/chrome.css?v=11.4">
+<link rel="stylesheet" href="/pages.css?v=11.4">
 <script src="/presence.js" defer></script>
-<script src="/app.js" defer></script>
+<script src="/swipe.js?v=11.4" defer></script>
+<script src="/app.js?v=11.4" defer></script>
 </head>
 <body>
-<header>
-  <div class="wrap">
-    <a class="logo" href="/" aria-label="в ноль. — на главную">в ноль<b>.</b></a>
-    <nav id="nav"></nav>
+<header class="site-header">
+  <div class="wrap mast">
+    <a class="logo mast-logo" href="/" aria-label="в ноль. — на главную">в ноль<b>.</b></a>
+    <div class="mast-primary" aria-label="Основные разделы">
+      <a class="mast-link mast-stats" href="/stats" aria-label="Статистика"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19v-6m7 6V5m7 14V9"/></svg><span>Статистика</span></a>
+      <a class="mast-link mast-season" href="/winter/" hidden>Ёлка желаний</a>
+    </div>
+    <div class="mast-actions">
+      <a class="mast-cta" href="/new" aria-label="Выложить долг"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>Выложить<span class="mast-cta-full"> долг</span></span></a>
+      <button id="themeSwitch" class="theme-switch mast-icon" type="button" aria-label="Тёмная тема" aria-pressed="false"></button>
+      <button class="mast-icon" id="loginBtn" type="button" aria-label="Войти в профиль" title="Войти в профиль"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg></button>
+      <a href="/me" class="header-profile" id="headerProfile" aria-label="Профиль" hidden></a>
+
+    </div>
+
   </div>
 </header>
 <!--WINTER_LINK-->
 <main><div class="wrap" id="view"><!--PRERENDER--></div></main>
 <noscript><p class="wrap center">Для помощи долгам включи JavaScript.</p></noscript>
-<footer><div class="wrap"><span class="f-tag">в ноль. — долги, которые закрывают вместе</span><!--OPERATOR--><span class="f-risk">Сайт только размещает истории и реквизиты карт, указанные авторами, не несёт ответственности за переводы и не принимает на себя риски по счетам.</span><span class="f-links"><a href="/mission" class="f-mission">Миссия</a><a href="/tema">Темы</a><a href="/offer">Оферта</a><a href="/privacy">Политика конфиденциальности</a><a class="f-tg" href="https://t.me/vnolapp" target="_blank" rel="noopener">Telegram-канал</a><a id="stats" href="#/stats" title="Статистика"></a></span></div></footer>
+<footer class="site-footer">
+  <div class="wrap foot-inner">
+    <span class="foot-brand">в ноль. <span>Вместе справимся.</span></span>
+    <div class="foot-links">
+      <a href="/catalog">Каталог</a><a href="/mission">О сервисе</a><a class="mast-season foot-season" href="/winter/" hidden>Ёлка</a><a id="footDocs" href="/offer" aria-haspopup="dialog">Документы</a><a class="foot-contact" href="https://t.me/vnolapp" target="_blank" rel="noopener" aria-label="Telegram">Telegram</a>
+    </div>
+  </div>
+</footer>
+<dialog id="siteDetails" aria-labelledby="siteDetailsTitle">
+  <div class="site-details-inner">
+    <button class="auth-close" type="button" id="siteDetailsClose" aria-label="Закрыть" autofocus>×</button>
+    <h2 id="siteDetailsTitle">Документы сервиса</h2>
+    <p>Порядок работы и обработки данных.</p>
+    <div class="site-docs">
+      <a href="/offer">Публичная оферта <span aria-hidden="true">↗</span></a>
+      <a href="/privacy">Политика конфиденциальности <span aria-hidden="true">↗</span></a>
+      <a href="/consent">Согласие на обработку данных <span aria-hidden="true">↗</span></a>
+      <a href="/consent-public">Согласие на публикацию данных <span aria-hidden="true">↗</span></a>
+    </div>
+    <div class="site-details-info"><!--OPERATOR--><p class="f-risk">Сайт только размещает истории и реквизиты карт, указанные авторами, не несёт ответственности за переводы и не принимает на себя риски по счетам.</p><a href="/tema">Темы историй ↗</a><a href="https://t.me/vnolapp" target="_blank" rel="noopener">Наш Telegram ↗</a></div>
+  </div>
+</dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <dialog id="auth" aria-labelledby="authTitle">

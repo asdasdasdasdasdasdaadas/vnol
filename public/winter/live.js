@@ -50,7 +50,7 @@ function pickWish(){
  const options=wishes.filter(w=>!w.mine&&w.state==='waiting');
  const rest=options.filter(w=>w!==featured);
  featured=rest[Math.floor(Math.random()*rest.length)]||options[0];
- intro.innerHTML=state.free?'Первое желание на всей ёлке — бесплатно.<br>Каждое следующее — 50 ₽.':options.length?originalIntro:!wishes.length?'На ёлке пока нет желаний.':'Сейчас все желания нашли Санту.';
+ intro.innerHTML=state.free?'Первое желание на всей ёлке — бесплатно. <br>Каждое следующее — 50 ₽.':options.length?originalIntro:!wishes.length?'На ёлке пока нет желаний.':'Сейчас все желания нашли Санту.';
  randomBox.hidden=!featured;
  randomMore.hidden=options.length<2;
  if(featured)randomOpen.innerHTML=art(featured)+`<span><small>${esc(featured.name)} · ${esc(featured.city)}</small><strong>${esc(title(featured))}</strong></span>`;
@@ -69,7 +69,7 @@ async function load(){
  $('#done').textContent=wishes.filter(w=>w.state==='received').length;
  $('#waiting').textContent=wishes.filter(w=>w.state==='waiting').length;
  $('.hint').hidden=!wishes.some(w=>w.state==='waiting');
- $('.top aside button:last-child').classList.toggle('busy',!!own||state.pending||wishes.some(w=>w.gift));
+ $('.top aside [data-action=account]').classList.toggle('busy',!!own||state.pending||wishes.some(w=>w.gift));
  pickWish();
  window.dispatchEvent(new Event('winter-reload'));
  if(base==='#list')pages.list();
@@ -83,6 +83,7 @@ function route(){
  modal.close();
  window.dispatchEvent(new Event('winter-route'));
  base=['#list','#stats'].includes(location.hash)?location.hash:'#feed';
+ document.querySelectorAll('.top nav a').forEach(a=>{const on=a.getAttribute('href')===base;if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
  $('#home').hidden=base!=='#feed';
  $('#content').replaceChildren();
  if(base==='#list')pages.list();

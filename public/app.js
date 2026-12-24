@@ -55,44 +55,19 @@ let verifyPrice = null, publishPrice = null, paidPost = false, threadsPrice = nu
 const VERIFIED_ICON = '<svg viewBox="0 0 20 20" width="14" height="14" aria-hidden="true"><path d="M10 1.8l2.1 1.6 2.6-.2.8 2.5 2.2 1.4-.9 2.5.9 2.5-2.2 1.4-.8 2.5-2.6-.2L10 18.2l-2.1-1.6-2.6.2-.8-2.5-2.2-1.4.9-2.5-.9-2.5 2.2-1.4.8-2.5 2.6.2z" fill="currentColor"/><path d="M6.6 10.2l2.3 2.3 4.5-4.7" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 let me = null, fee = 100, minPay = 10, current = null, helpMode = false, entryId = null, credit = 0, mineIds = [];
 
-// Цель дня — тонкая полоска под шапкой на всех страницах (кроме тех, где уже есть большая карточка)
-let goal = null;
-function paintStrip() {
-  let el = $('#goalStrip');
-  if (!el) { el = document.createElement('a'); el.id = 'goalStrip'; el.className = 'goal-strip'; document.querySelector('header').after(el); }
-  const h = location.hash, onGoalDebt = goal && current && current.id === goal.id && (/^#\/(d\/\d+)?$/.test(h) || h === '' || location.pathname === '/d/' + goal.id);
-  if (!goal || goal.left <= 0 || h === '#/important' || h === '#/admin' || onGoalDebt) { el.hidden = true; return; }
-  const pct = Math.min(100, goal.paid / goal.amount * 100);
-  el.href = '#/d/' + goal.id;
-  el.hidden = false;
-  el.innerHTML = `<div class="wrap"><span class="goal-k"><i></i>Цель дня</span>
-    <span class="gs-t">Закрыть «${esc(goal.title)}»</span>
-    <span class="gs-bar"><i data-w="${pct.toFixed(1)}"></i></span>
-    <span class="gs-n">${goal.today ? `+${rub(goal.today)} ₽ сегодня · ` : ''}осталось <b>${rub(goal.left)} ₽</b></span>
-    <span class="gs-go">Помочь →</span></div>`;
-  requestAnimationFrame(() => { const i = el.querySelector('.gs-bar i'); if (i) i.style.width = i.dataset.w + '%'; });
-}
-setInterval(() => { if (!document.hidden) api('/me').then((r) => { goal = r.goal || null; paintStrip(); }).catch(() => {}); }, 60000);
 async function loadMe() {
   const r = await api('/me');
-  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; threadsPrice = r.threadsPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost; tipCfg = r.tip || null; goal = r.goal || null; paintStrip();
-  const nav = $('#nav');
-  const statsLink = `<a class="nav-stats${location.pathname === '/stats' ? ' on' : ''}" href="#/stats" aria-label="Статистика"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="10" width="3.6" height="7.5" rx="1.2"/><rect x="8.2" y="5.5" width="3.6" height="12" rx="1.2"/><rect x="13.9" y="2.5" width="3.6" height="15" rx="1.2"/></svg><span>Статистика</span></a>`;
-  const listLink = `<a class="nav-stats nav-list" href="#/list" aria-label="Все долги"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><rect x="2.5" y="3.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="8.5" width="15" height="3" rx="1.2"/><rect x="2.5" y="13.5" width="10" height="3" rx="1.2"/></svg><span>Все долги</span></a>`;
-  const impLink = `<a class="nav-stats nav-imp${location.hash === '#/important' ? ' on' : ''}" href="#/important" aria-label="Важная помощь"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 17s-6.5-3.8-6.5-8.6A3.7 3.7 0 0 1 10 6.3a3.7 3.7 0 0 1 6.5 2.1C16.5 13.2 10 17 10 17z"/></svg><span>Важная помощь</span></a>`;
-  const tgLink = `<a class="nav-tg" href="https://t.me/vnolapp" target="_blank" rel="noopener" aria-label="Наш Telegram-канал" title="Наш Telegram-канал"><svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="12" fill="#2AABEE"/><path d="M5.4 11.7l11.6-4.5c.54-.2 1 .13.83.94l-2 9.3c-.15.66-.54.82-1.1.51l-3-2.2-1.45 1.4c-.16.16-.3.3-.6.3l.21-3.05 5.55-5c.24-.21-.05-.33-.37-.12l-6.86 4.32-2.95-.92c-.64-.2-.65-.64.14-.95z" fill="#fff"/></svg><span>Наш канал</span></a>`;
-  nav.innerHTML = me
-    ? `${impLink}${listLink}${statsLink}${tgLink}<a class="nav-me" href="#/me">${esc(me.name)}</a><button id="out">Выйти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`
-    : `${impLink}${listLink}${statsLink}${tgLink}<button id="loginBtn">Войти</button><a class="cta" href="#/new">Выложить<span class="cta-x"> долг</span></a>`;
-  if (me) $('#out').onclick = async () => { await disablePush(); await api('/logout', {}); await loadMe(); history.replaceState(null, '', '/'); current = null; route(); };
-  else $('#loginBtn').onclick = () => openAuth({ mode: 'login' });
+  me = r.user; fee = r.fee || fee; minPay = r.minPay || minPay; entryId = r.entryId || null; credit = r.credit || 0; mineIds = r.mineIds || []; verifyPrice = r.verifyPrice || null; threadsPrice = r.threadsPrice || null; publishPrice = r.publishPrice || null; paidPost = !!r.paidPost; tipCfg = r.tip || null;
+  const profile=$('#headerProfile'), login=$('#loginBtn');
+  profile.hidden=!me; login.hidden=!!me;
+  if(me){const chars=String(me.name||'').trim().split(/\s+/).filter(Boolean).map(w=>Array.from(w)[0]);profile.textContent=(chars.slice(0,2).join('')||'П').toUpperCase();}
+  document.querySelectorAll('.mast-season').forEach(el=>{el.hidden=document.documentElement.dataset.winterEnabled!=='1'});
 }
-async function loadStats() {
-  try {
-    const s = await api('/stats');
-    $('#stats').textContent = `${rub(s.paid)} ₽ погашено · ${s.closed} ${plural(s.closed, 'долг', 'долга', 'долгов')} в ноль`;
-  } catch {}
-}
+$('#loginBtn').onclick=()=>openAuth({mode:'login'});
+const siteDetails=$('#siteDetails');
+$('#footDocs').onclick=e=>{if(typeof siteDetails.showModal!=='function')return;e.preventDefault();siteDetails.showModal();};
+$('#siteDetailsClose').onclick=()=>siteDetails.close();
+siteDetails.addEventListener('click',e=>{if(e.target===siteDetails)siteDetails.close()});
 
 /* ---------- Окно входа / регистрации ---------- */
 const dlg = $('#auth');
@@ -138,6 +113,7 @@ function closeAuth(ok) {
   const fn = ok ? authThen : authCancel;
   authThen = authCancel = null;
   if (fn) fn();
+  else if (ok && current && document.body.classList.contains('swipe-home')) { if (me?.id === current.user_id) nextSwipe(false); else renderSwipeHome(current); }
   else if (ok && current && view.querySelector('.amount')) renderDebt(current, location.pathname === '/' ? '/' : undefined); // вошёл со страницы долга — показать её «своими» глазами (свой долг, история помощи)
 }
 dlg.querySelectorAll('.tabs button').forEach((b) => b.onclick = () => setAuthMode(b.dataset.mode));
@@ -200,30 +176,23 @@ async function passwordFlow(f, btn) {
 // Адрес страницы: долги живут по /d/<id> (их видят поисковики), остальное — через #/
 function currentRoute() {
   const h = location.hash;
-  if (h && h !== '#' && h !== '#/') return h;
-  if (/^\/stats\/?$/.test(location.pathname)) return '#/stats';
+  if (h==='#cookie'&&/^\/privacy\/?$/.test(location.pathname))return '#/legal';
+  if (h === '#/') return '#/';
+  if (h && h !== '#') return h;
+  const direct = location.pathname.match(/^\/(stats|mission|important|catalog|admin|me|new|login|register)\/?$/);if(direct)return '#/'+(direct[1]==='catalog'?'list':direct[1]);
   if (/^\/mission\/?$/.test(location.pathname)) return '#/mission';
   { const t = location.pathname.match(/^\/(tema(?:\/[a-z-]{2,40})?|p\/\d{1,12})\/?$/); if (t) return '#/' + t[1]; }
   if (/^\/(offer|privacy|consent|consent-public)\/?$/.test(location.pathname)) return '#/legal';
   const m = location.pathname.match(/^\/d\/(\d{1,12})\/?$/);
-  return m ? '#/d/' + m[1] : '#/';
+  return m ? '#/d/' + m[1] : /^\/(?:index\.html)?$/.test(location.pathname)?'#/':'#/404';
 }
 
 // path — какой адрес показать: '/d/<id>' (по умолчанию) или '/' для ленты, чтобы обновление страницы давало новый случайный долг
-// Цель дня: «Важная помощь» + первая помощь ведут всех на один долг — показываем, сколько собрали сегодня
-function goalHtml(g, link) {
-  const pct = Math.min(100, g.paid / g.amount * 100), mins = Math.max(1, Math.round((g.endsAt - Date.now()) / 6e4));
-  const till = mins >= 60 ? `${Math.floor(mins / 60)} ч ${mins % 60} мин` : `${mins} мин`;
-  return `<${link ? `a href="#/d/${g.id}"` : 'div'} class="goal">
-    <div class="goal-top"><span class="goal-k"><i></i>Цель дня</span><span class="goal-t">ещё ${till}</span></div>
-    <b class="goal-h">${g.left ? `Закрыть «${esc(g.title)}» сегодня` : `«${esc(g.title)}» закрыт — спасибо!`}</b>
-    <div class="goal-bar"><i data-w="${pct.toFixed(1)}"></i></div>
-    <div class="goal-nums"><span>сегодня <b>+${rub(g.today)} ₽</b>${g.people ? ` · ${g.people} ${plural(g.people, 'человек', 'человека', 'человек')}` : ''}</span><span>${g.left ? `осталось <b>${rub(g.left)} ₽</b>` : 'в ноль ✓'}</span></div>
-    <p class="goal-note">Сообщество выбрало эту историю на странице «Важная помощь»${g.boosted ? '. Сегодня все новые помощники идут сюда' : ' — закрываем её вместе'}.</p>
-  </${link ? 'a' : 'div'}>`;
-}
-const paintGoal = (root) => requestAnimationFrame(() => root.querySelectorAll('.goal-bar i').forEach((i) => { i.style.width = i.dataset.w + '%'; }));
 function renderDebt(d, path) {
+  if (path === '/' && !helpMode) return renderSwipeHome(d);
+  document.body.classList.remove('swipe-home'); document.body.classList.add('flow-page');document.documentElement.classList.add('flow-page');
+  if(d)applyPageRobots('#/d/'+d.id);
+  const fromSwipe = history.state?.swipe === true && current?.id === d?.id;
   current = d;
   if (!d) {
     view.innerHTML = `<div class="empty"><h1 class="page-h display">Все долги <em>в ноль.</em></h1>
@@ -234,42 +203,52 @@ function renderDebt(d, path) {
   const closed = left <= 0;
   const own = me && me.id === d.user_id;
   const ownGuest = !me && mineIds.includes(d.user_id); // вышел из аккаунта, но это его долг
-  history.replaceState(null, '', path ?? '/d/' + d.id);
+  history.replaceState(fromSwipe ? {swipe:true} : null, '', path ?? '/d/' + d.id);
   document.title = left ? `${d.topic ? d.topic.phrase : 'Помогите закрыть долг'}: ${d.title} — осталось ${rub(left)} ₽ · в ноль.` : `${d.title} — закрыт в ноль · в ноль.`;
-  view.innerHTML = `<div class="debt">
-    ${helpMode && !own ? `<div class="meta helpnote"><span class="ava">1</span><b>${credit > 0 ? `Ты уже помог на ${rub(credit)} ₽ — докинь ещё ${rub(Math.max(minPay, fee - credit))} ₽` : `Помоги этому или любому другому долгу от ${fee} ₽`}</b><span>— и выложишь свой</span></div>`
-      : `<div class="meta"><span class="ava">${esc((d.author || '?')[0])}</span><a class="meta-author" href="/p/${d.user_id}"><b>${esc(d.author)}</b></a><span>долг №${d.id}</span>${own ? '' : `<button class="linkbtn report share-other" id="shareOther" title="Поделиться в Threads / Instagram" aria-label="Поделиться в Threads / Instagram"><svg viewBox="0 0 20 20" width="15" height="15" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span>Поделиться</span></button>`}${me?.admin ? `<button class="linkbtn report" id="modBtn">${d.hidden ? 'Вернуть' : 'Скрыть'}</button>` : own ? '' : '<button class="linkbtn report" id="repBtn" title="Пожаловаться на долг">Пожаловаться</button>'}</div>`}
-    ${d.hidden ? `<p class="hidden-note">${d.hidden === 2 ? 'Долг скрыт по жалобам до проверки модератором.' : d.hidden === 3 ? 'Автор удалил аккаунт.' : 'Долг скрыт модератором.'} Другие его не видят${own ? ', вывод пока недоступен. Вопросы — в поддержку' : ''}.</p>` : ''}
-    <div class="amount display">${closed ? '<span class="zero">0</span>' : rub(left)}<span class="cur"> ₽</span></div>
-    <div class="of">${closed ? (d.closed_early_at ? `закрыт досрочно · собрали ${rub(d.amount)} из ${rub(d.orig_amount)} ₽` : 'закрыт полностью') : `осталось из ${rub(d.amount)} ₽`}</div>
-    <div class="bar"><i></i></div>
-    <div class="barnote"><span>погашено ${Math.floor(pct)}%</span><span>${d.helpers ? `${d.helpers} ${plural(d.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : d.paid ? '' : 'будь первым, кто поможет'}</span></div>
-    ${d.threads ? threadsBadge(d.threads) : ''}
-    ${d.goal && !closed ? goalHtml(d.goal) : ''}
-    ${d.verified_at ? `<button type="button" class="verified" id="verBadge">${VERIFIED_ICON}Проверено администрацией</button>` : ''}
-    <h1 class="title display">${esc(d.title)}</h1>
-    <p class="story">${esc(d.story)}</p>
-    <div class="debt-links">${d.topic ? `<a class="topic-chip" href="/tema/${d.topic.slug}">Похожие истории: ${esc(d.topic.name)} →</a>` : ''}<a class="topic-chip" href="/p/${d.user_id}">Все долги автора →</a></div>
-    ${proofsHtml(d, own)}
-    ${doneHtml(d, own, closed)}
-    <div class="wishes" id="wishes" hidden></div>
-    ${own || ownGuest || closed || !d.card ? '' : '<input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — все увидят, имя скрыто" aria-label="Пожелание автору" hidden>'}
-    ${ownGuest ? `<p class="mine">Это твой долг — пополнить его нельзя. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы управлять долгом.</p>` : own ? '<div id="payoutBox"></div>' : closed ? '' : !d.card ? '<p class="nocard">Автор ещё не указал карту для переводов — помочь этому долгу пока нельзя.</p>' : `
-    <div class="pay">
-      ${[...new Set([...(helpMode && credit > 0 && credit < fee ? [Math.max(minPay, fee - credit)] : []), 100, 500, 1000])].filter((v) => v <= left).slice(0, 3).map((v) => `<button class="chip" data-v="${v}">${rub(v)} ₽</button>`).join('')}
-      <input class="input-sum" id="sum" inputmode="numeric" maxlength="9" placeholder="своя сумма" aria-label="Своя сумма">
-      <button class="chip wish-open" id="wishOpen" type="button" title="Оставить пожелание автору" aria-label="Оставить пожелание автору"><svg viewBox="0 0 20 20" width="19" height="19" aria-hidden="true"><path d="M4 4.5h12a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 16 14H9l-4 3v-3H4a1.5 1.5 0 0 1-1.5-1.5V6A1.5 1.5 0 0 1 4 4.5Z" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/><path d="M7 8.3h6M7 10.8h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button>
-      <button class="btn" id="payBtn">Погасить</button>
-    </div>`}
-    ${!own && !ownGuest && !d.hidden ? '<section class="my-help" id="myHelp" aria-label="Моя помощь" hidden></section>' : ''}
-    <div class="flip">
-      <button id="rndBtn">Случайный ↻</button>
-      <button id="nextBtn" class="primary">Следующий долг →</button>
+  const shareIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3m-4 4 4-4 4 4M5 11v9h14v-9"/></svg>';
+  const flagIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 21V4m0 1c5-5 9 5 14 0v11c-5 5-9-5-14 0"/></svg>';
+  const fundingLabel=closed?'Долг закрыт':'Осталось погасить';
+  view.innerHTML = `<article class="debt debt-detail" aria-labelledby="ddTitle">
+    <div class="dd-toolbar">${fromSwipe?'<button type="button" class="swipe-return dd-back" id="swipeReturn">К карточке</button>':'<a class="dd-back" href="/">← К карточкам</a>'}
+      <div class="dd-tools">${own?'':`<button type="button" id="shareOther" aria-label="Поделиться" title="Поделиться в Threads / Instagram">${shareIcon}<span>Поделиться</span></button>`}${me?.admin?`<button type="button" id="modBtn">${d.hidden?'Вернуть':'Скрыть'}</button>`:own?'':`<button type="button" id="repBtn" aria-label="Пожаловаться" title="Пожаловаться на долг">${flagIcon}<span>Пожаловаться</span></button>`}</div>
     </div>
-    ${own ? '' : '<span class="hint"><kbd>→</kbd> следующий &nbsp; <kbd>R</kbd> случайный</span>'}
-  </div>
-  <section class="recs" id="recs" hidden></section>`;
-  paintGoal(view); paintStrip(); loadRecs(d);
+    ${helpMode&&!own?`<p class="dd-helpnote">${credit>0?`Ты уже помог на ${rub(credit)} ₽. Ещё ${rub(Math.max(minPay,fee-credit))} ₽ — и откроется публикация.`:`Помоги любой истории от ${fee} ₽, чтобы выложить свою.`}</p>`:''}
+    ${d.hidden?`<p class="hidden-note">${d.hidden===2?'Долг скрыт по жалобам до проверки модератором.':d.hidden===3?'Автор удалил аккаунт.':'Долг скрыт модератором.'} Другие его не видят${own?', вывод пока недоступен. Вопросы — в поддержку':''}.</p>`:''}
+    <div class="dd-layout">
+      <div class="dd-heading">
+        <p class="dd-id">История № ${d.id}</p>
+        <h1 class="title" id="ddTitle">${esc(d.title)}</h1>
+        <div class="dd-author"><a href="/p/${d.user_id}" class="dd-author-link"><span class="dd-avatar" aria-hidden="true">${esc((d.author||'?')[0])}</span><b>${esc(d.author||'Автор')}</b></a>${d.verified_at?`<button class="verified dd-verified" type="button" id="verBadge">${VERIFIED_ICON} Проверено</button>`:'<span class="dd-unverified">Без проверки</span>'}</div>
+      </div>
+      <aside class="dd-funding" aria-label="Прогресс и помощь">
+        <p class="dd-funding-label">${fundingLabel}</p>
+        <div class="amount dd-amount" data-digits="${String(Math.round(left)).length}">${rub(left)}<span class="cur">₽</span></div>
+        <div class="of">${closed?(d.closed_early_at?`Закрыт досрочно · собрали ${rub(d.amount)} из ${rub(d.orig_amount)} ₽`:`Погашено ${rub(d.amount)} ₽`):`Собрано ${rub(d.paid)} из ${rub(d.amount)} ₽`}</div>
+        <div class="bar" role="progressbar" aria-label="Погашено" aria-valuenow="${Math.floor(pct)}" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+        <div class="barnote"><span>${Math.floor(pct)}%</span><span>${d.helpers?`${d.helpers} ${plural(d.helpers,'человек помог','человека помогли','человек помогли')}`:d.paid?'':'Пока никто не помог'}</span></div>
+        ${ownGuest?`<p class="mine">Это твой долг. <button class="linkbtn inline" id="ownLogin">Войди</button>, чтобы управлять им.</p>`:own?'<div id="payoutBox"></div>':closed?'<p class="dd-state">Сбор завершён.</p>':d.hidden?'<p class="dd-state">Помощь временно недоступна.</p>':!d.card?'<p class="nocard">Автор ещё не указал карту для переводов.</p>':`
+        <div class="pay dd-pay"><div class="dd-presets">${[...new Set([...(helpMode&&credit>0&&credit<fee?[Math.max(minPay,fee-credit)]:[]),100,500,1000])].filter(v=>v<=left).slice(0,3).map(v=>`<button type="button" class="chip" data-v="${v}" aria-pressed="false">${rub(v)} ₽</button>`).join('')}</div>
+          <label class="dd-custom-label" for="sum">Сумма помощи</label><div class="dd-input"><input class="input-sum" id="sum" inputmode="numeric" maxlength="12" placeholder="Своя сумма" aria-label="Своя сумма"><span aria-hidden="true">₽</span></div>
+          <button class="btn" type="button" id="payBtn">Помочь</button>
+          <p class="dd-pay-note">Перевод напрямую автору, без комиссии сервиса.</p>
+          <button class="dd-wish-link" id="wishOpen" type="button" aria-expanded="false">+ Добавить пожелание</button>
+          <input class="wish-in" id="wish" maxlength="140" placeholder="Пожелание автору — имя скрыто" aria-label="Пожелание автору" hidden>
+        </div>`}
+        ${!own&&!ownGuest&&!d.hidden?'<section class="my-help" id="myHelp" aria-label="Моя помощь" hidden></section>':''}
+      </aside>
+      <div class="dd-story">
+        <h2>История автора</h2><p class="story">${esc(d.story)}</p>
+        ${d.threads?threadsBadge(d.threads):''}
+        <div class="debt-links">${d.topic?`<a class="topic-chip" href="/tema/${d.topic.slug}">${esc(d.topic.name)} →</a>`:''}<a class="topic-chip" href="/p/${d.user_id}">Другие долги автора →</a></div>
+        ${proofsHtml(d,own)}${doneHtml(d,own,closed)}
+        <div class="wishes" id="wishes" hidden></div>
+      </div>
+    </div>
+    <div class="dd-browse"><span>Посмотреть другие истории</span><div><button type="button" id="rndBtn">Случайная ↻</button><button type="button" id="nextBtn">Следующая →</button></div></div>
+  </article>
+  <section class="recs dd-recs" id="recs" hidden></section>`;
+  if ($('#swipeReturn')) { $('#swipeReturn').insertAdjacentHTML('afterbegin', iconUndo); $('#swipeReturn').onclick = () => { renderSwipeHome(d); window.scrollTo(0,0); document.querySelector('main')?.scrollTo(0,0); }; }
+  loadRecs(d);
   const bar = view.querySelector('.bar i');
   bar.style.width = '0';
   requestAnimationFrame(() => requestAnimationFrame(() => { bar.style.width = pct + '%'; }));
@@ -280,40 +259,40 @@ function renderDebt(d, path) {
   // поле пожелания встаёт на место «пузыря» с пожеланиями — страница не растёт
   if ($('#wishOpen')) $('#wishOpen').onclick = () => {
     const w = $('#wish'), open = w.hidden;
-    w.hidden = !open; $('#wishOpen').classList.toggle('on', open);
-    const box = $('#wishes'); if (box) box.classList.toggle('away', open);
+    w.hidden = !open; $('#wishOpen').classList.toggle('on', open);$('#wishOpen').setAttribute('aria-expanded',String(open));$('#wishOpen').textContent=open?'Убрать пожелание':'+ Добавить пожелание';
+
     if (open) w.focus();
   };
   if ($('#wish')) $('#wish').onkeydown = (e) => { if (e.key === 'Enter') pay(); };
   if ($('#repBtn')) $('#repBtn').onclick = () => openReport(d);
-  if ($('#shareOther')) $('#shareOther').onclick = () => openShare({ kind: d.goal && d.paid < d.amount ? 'important' : 'other', debt: d });
+  if ($('#shareOther')) $('#shareOther').onclick = () => openShare({kind:'other',debt:d});
   if ($('#modBtn')) $('#modBtn').onclick = () => moderate(d);
   wireProofs(d, own); wireDone(d, own);
   if ($('#verBadge')) $('#verBadge').onclick = () => toast('Модератор проверил историю, подтверждения и что карта принадлежит автору');
   if ($('#ownLogin')) $('#ownLogin').onclick = () => openAuth({ mode: 'login', then: () => renderDebt(d) });
-  view.querySelector('.story').onclick = (e) => e.currentTarget.classList.toggle('open');
-  $('#nextBtn').onclick = nextDebt;
-  $('#rndBtn').onclick = randomDebt;
+  const browse=async(mode)=>{const prev=$('#nextBtn'),rnd=$('#rndBtn');if(prev.disabled||rnd.disabled)return;prev.disabled=rnd.disabled=true;try{const r=await api('/debts/'+(mode==='next'?'next?after=':'random?exclude=')+d.id);if(current!==d)return;if(r.debt&&r.debt.id!==d.id){history.pushState(null,'','/d/'+r.debt.id);renderDebt(r.debt);window.scrollTo(0,0);}else toast('Других открытых историй пока нет');}catch(e){toast(e.message)}finally{prev.disabled=rnd.disabled=false;}};
+  $('#nextBtn').onclick=()=>browse('next');
+  $('#rndBtn').onclick=()=>browse('random');
   const sum = $('#sum');
   if (!sum) return;
   view.querySelectorAll('.chip[data-v]').forEach((c) => c.onclick = () => {
-    view.querySelectorAll('.chip[data-v]').forEach((x) => x.classList.remove('on'));
-    c.classList.add('on'); sum.value = c.dataset.v;
+    view.querySelectorAll('.chip[data-v]').forEach(x=>{x.classList.toggle('on',x===c);x.setAttribute('aria-pressed',String(x===c))});
+    sum.value = rub(Number(c.dataset.v));
   });
-  sum.oninput = () => { sum.value = sum.value.replace(/\D/g, '').slice(0, 9); view.querySelectorAll('.chip[data-v]').forEach((x) => x.classList.toggle('on', x.dataset.v === sum.value)); };
+  sum.oninput = () => { const digits=sum.value.replace(/\D/g,'').slice(0,9);sum.value=digits?rub(Number(digits)):'';view.querySelectorAll('.chip[data-v]').forEach(x=>{const on=Number(x.dataset.v)===Number(digits);x.classList.toggle('on',on);x.setAttribute('aria-pressed',String(on))}); };
   sum.onkeydown = (e) => { if (e.key === 'Enter') pay(); };
   $('#payBtn').onclick = pay;
 }
 
 // Удалить свой долг можно, пока по нему нет пополнений
 // Рекомендации под долгом: выбор сообщества, похожая история, почти закрытый, ещё без помощи
-const REC_IC = { goal: '♥', similar: '≈', almost: '◔', first: '✦', random: '↻' };
+const REC_IC = { similar: '≈', almost: '◔', first: '✦', random: '↻' };
 async function loadRecs(d) {
   let r; try { r = await api(`/debts/${d.id}/recs`); } catch { return; }
   const box = $('#recs');
-  if (!box || current !== d || !r.recs.length) return;
-  box.innerHTML = `<div class="recs-h"><span class="section-h">Тебе может откликнуться</span><span>подобрали по истории и прогрессу</span></div>
-    <div class="recs-row">${r.recs.map((x) => {
+  if (!box || current !== d || !r.recs.some(x=>x.kind!=='goal')) return;
+  box.innerHTML = `<div class="recs-h"><span class="section-h">Другие истории</span><span>По теме и прогрессу</span></div>
+    <div class="recs-row">${r.recs.filter(x=>x.kind!=='goal').map((x) => {
       const left = Math.max(0, x.amount - x.paid), pct = Math.min(100, x.paid / x.amount * 100);
       return `<a class="rec rec-${x.kind}" href="#/d/${x.id}">
         <span class="rec-tag"><i>${REC_IC[x.kind] || '•'}</i>${esc(x.reason)}</span>
@@ -431,22 +410,23 @@ async function deleteDebt(d) {
   if (!confirm(`Удалить долг «${d.title}»? Право выложить долг вернётся.`)) return;
   try {
     await api(`/debts/${d.id}/delete`, {});
-    await loadMe(); loadStats(); toast('Долг удалён');
+    await loadMe();  toast('Долг удалён');
     current = null; history.replaceState(null, '', '/'); route();
   } catch (e) { toast(e.message); }
 }
 
 // Помочь можно и без входа
 async function pay() {
-  const amount = Number($('#sum').value);
+  const amount = Number($('#sum').value.replace(/\D/g,''));
   if (amount && amount < minPay) return toast(`Минимум ${minPay} ₽`);
+  if(amount>Math.max(0,current.amount-current.paid))return toast(`Осталось погасить ${rub(Math.max(0,current.amount-current.paid))} ₽`);
   return openXfer(current, amount);
 }
 
 async function afterPaid({ debt, amount, earnedPost, guest, receiptStatus, help = helpMode }) {
   const hadRight = me && me.canPost;
   await loadMe();
-  loadStats();
+
   const nextNew = !!(help && earnedPost && me);
   helpMode = !!help && !earnedPost && credit > 0 && credit < fee; // не добрал до права — оставляем подсказку «докинь ещё»
   renderDebt(debt);
@@ -581,13 +561,233 @@ function showThanks({ amount, closed, note }) {
   });
 }
 
-async function nextDebt() { renderDebt((await api('/debts/next?after=' + (current?.id || 0))).debt, '/'); }
-async function randomDebt() { renderDebt((await api('/debts/random?exclude=' + (current?.id || 0))).debt, '/'); }
+// Свайп-лента: история навигации хранится в текущей вкладке; не платим по жесту.
+const swipeSeen = new Set(), swipeHistory = [], swipeForward=[];
+let deckLast=null;
+let swipeBusy = false, swipeEpoch = 0, swipePreload = null;
+const reduceSwipeMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+function getSwipeNext() {
+  if(swipeForward.length)return Promise.resolve({debt:swipeForward[swipeForward.length-1],forward:true});
+  const ids = [...swipeSeen].slice(-100), key = String(me?.id || 0) + ':' + ids.join(',');
+  if (ids.length >= 100) return Promise.resolve({debt:null});
+  if (swipePreload?.key === key) return swipePreload.promise;
+  const entry={key,promise:api('/debts/random?deck=1&seen=' + ids.join(','))};
+  swipePreload=entry;
+  entry.promise.catch(()=>{if(swipePreload===entry)swipePreload=null;});
+  return entry.promise;
+}
+function waitSwipeTransition(card, maxMs=280) {
+  if (!card || reduceSwipeMotion()) return Promise.resolve();
+  return new Promise(resolve => {
+    let timer;const end=e=>{if(e&&e.target!==card)return;clearTimeout(timer);card.removeEventListener('transitionend',end);resolve();};
+    card.addEventListener('transitionend',end);timer=setTimeout(end,maxMs);
+  });
+}
+const iconSkip = '<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M11 18l-6-6 6-6"/></svg>';
+const iconHeart = '<svg width="27" height="27" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.8 9c0 4.5-8.8 10-8.8 10S3.2 13.5 3.2 9a4.7 4.7 0 0 1 8.8-2.2A4.7 4.7 0 0 1 20.8 9Z"/></svg>';
+const iconUndo = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 5 5 10l5 5M5 10h8a6 6 0 0 1 6 6v2"/></svg>';
+function amountCQ(value){const n=String(Math.round(Math.abs(Number(value)||0))).length;return (100/(n*.66+Math.floor((n-1)/3)*.28+.79)).toFixed(2);}
+function makeSwipeCard(d) {
+  const left=Math.max(0,d.amount-d.paid),pct=d.amount?Math.max(0,Math.min(100,d.paid/d.amount*100)):0;
+  const template=document.createElement('template');
+  const community=d.helpers?d.helpers+' '+plural(d.helpers,'человек помог','человека помогли','человек помогли'):'Пока никто не помог';
+  template.innerHTML=`<article class="swipe-card" data-nosnippet id="swipeCard" aria-labelledby="swipeTitle">
+    <div class="swipe-person"><div class="swipe-avatar" aria-hidden="true">${esc((d.author||'?')[0])}</div><div class="author-name"><b>${esc(d.author || 'Автор')}</b><div class="swipe-badge${d.verified_at ? ' checked' : ''}">${d.verified_at ? VERIFIED_ICON + ' Проверено' : 'Без проверки'}</div></div></div>
+    <div class="ledger-num">№ ${d.id}</div>
+    <div class="swipe-money">
+      <div class="debt-kicker">Осталось погасить</div>
+      <div class="swipe-amount display">${rub(left)}<small>₽</small></div>
+      <div class="swipe-progress"><div class="meter-legend"><span>Погашено <b>${rub(d.paid)} ₽</b></span><b>${Math.floor(pct)}%</b></div><div class="swipe-progress-bar" role="progressbar" aria-label="Погашено" aria-valuenow="${Math.floor(pct)}" aria-valuemin="0" aria-valuemax="100"><i></i></div><div class="meter-total"><span>Всего ${rub(d.amount)} ₽</span></div></div>
+    </div>
+    <div class="swipe-story"><h1 id="swipeTitle" class="display">${esc(d.title)}</h1><p>${esc(d.story)}</p></div>
+    <div class="swipe-card-foot"><span class="swipe-community"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.9M15 3.1a4 4 0 0 1 0 7.8"/><circle cx="9" cy="7" r="4"/></svg>${esc(community)}</span><button type="button" class="swipe-textlink" data-story-details>Вся история <span aria-hidden="true">↗</span></button></div>
+  </article>`;
+  const card=template.content.firstElementChild;card.dataset.storyId=String(d.id);
+  const money=card.querySelector('.swipe-amount');money.style.setProperty('--amt-cq',amountCQ(left)+'cqw');money.style.setProperty('--amt-vw',(amountCQ(left)*.68).toFixed(2)+'vw');
+  card.querySelector('.swipe-progress-bar i').style.width=pct+'%';
+  return card;
+}
+function renderSwipeHome(d, prepared=null) {
+  document.body.classList.remove('flow-page');document.documentElement.classList.remove('flow-page');
+  current=d;deckLast=d;
+  history.replaceState({deck:true},'','/');
+  document.body.classList.add('swipe-home');
+  document.title='в ноль. — помощь людям с долгами';applyPageRobots('#/');
+  const recent=swipeHistory.length;
+  if (!d) {
+    view.querySelector('.swipe-stage')?._wheelUnbind?.();for(const c of view.querySelectorAll('.swipe-card'))c._vnolUnbind?.();
+    const seenAny=swipeSeen.size>0;
+    view.innerHTML = `<div class="swipe-empty"><span class="swipe-k">ИСТОРИИ</span><h1 class="display">${seenAny?'На сегодня всё.':'Пока нет историй.'}</h1><p class="lead">${seenAny?'Ты дошёл до конца ленты. Любую историю можно найти в каталоге.':'Новые истории появятся здесь. Можно вернуться позже.'}</p><button class="btn" id="swipeReset">Начать снова</button>${recent ? '<button class="swipe-textlink" id="swipeEmptyBack">Предыдущая история</button>' : ''}<a class="swipe-textlink" href="/catalog">Все долги</a></div>`;
+    $('#swipeReset').onclick = () => { swipeSeen.clear(); swipeHistory.length=0;swipeForward.length=0;swipePreload=null;nextSwipe(false); };
+    if ($('#swipeEmptyBack')) $('#swipeEmptyBack').onclick = () => renderSwipeHome(swipeHistory.pop());
+    return;
+  }
 
+  swipeSeen.add(d.id);
+  const left=Math.max(0,d.amount-d.paid);
+  const helpable=!!d.card && left>0 && !d.hidden && me?.id!==d.user_id && !mineIds.includes(d.user_id);
+  if (!view.querySelector('.swipe-layout')) {
+  view.innerHTML = `<div class="swipe-layout">
+    <section class="swipe-stage" aria-label="Лента историй">
+      <div class="swipe-viewport"><div class="swipe-stack">
+
+      </div></div>
+      <div class="swipe-actions">
+        <button class="swipe-action ghost" id="swipeSkip" type="button">${iconSkip}<span>Дальше</span></button>
+        <button class="swipe-action undo" id="swipeBack" type="button" aria-label="Вернуться к предыдущей истории" title="Предыдущая история" ${recent ? '' : 'disabled'}>${iconUndo}</button>
+        <button class="swipe-action primary" id="swipeHelp" type="button">${iconHeart}<span>${helpable ? 'Помочь' : 'Открыть'}</span></button>
+      </div>
+      <p class="swipe-hint"><span class="touch-tip">Листай влево · Вправо, чтобы помочь</span><span class="pointer-tip"><kbd>←</kbd> Дальше <span aria-hidden="true">·</span> <kbd>→</kbd> Помочь <span aria-hidden="true">·</span> Можно листать трекпадом</span></p>
+      <p class="swipe-sr" role="status" aria-live="polite">${esc(d.title)}, осталось ${rub(left)} рублей</p>
+    </section>
+  </div>`;
+
+  }
+  const stack=view.querySelector('.swipe-stack');
+  const card=prepared||makeSwipeCard(d);
+  card.id='swipeCard';card.querySelector('h1').id='swipeTitle';card.setAttribute('aria-labelledby','swipeTitle');
+  card.classList.remove('swipe-incoming','swipe-outgoing','deck-under','dragging','gripped');card.style.removeProperty('transform');card.style.removeProperty('visibility');card.style.removeProperty('opacity');
+  card.removeAttribute('aria-hidden');card.removeAttribute('inert');card.removeAttribute('aria-busy');
+  if(stack.firstElementChild!==card||stack.children.length!==1){for(const c of stack.querySelectorAll('.swipe-card'))if(c!==card)c._vnolUnbind?.();stack.replaceChildren(card)}
+  if(typeof card.querySelector('.swipe-progress-bar i').animate==='function'&&!reduceSwipeMotion()){
+    const bar=card.querySelector('.swipe-progress-bar i');bar.animate([{transform:'scaleX(.88)'},{transform:'scaleX(1)'}],{duration:420,easing:'cubic-bezier(.15,.75,.22,1)'});
+  }
+  const status=view.querySelector('.swipe-sr[role=status]');
+  status.textContent=d.title+', осталось '+rub(left)+' рублей';
+  $('#swipeSkip').disabled=false;
+  $('#swipeBack').disabled=!recent;
+  $('#swipeHelp').disabled=false;
+  $('#swipeHelp span').textContent=helpable?'Помочь':'Открыть';
+  const openDetails=()=>{
+    if(swipeBusy)return;
+    view.querySelector('.swipe-stage')?._wheelUnbind?.();card._vnolUnbind?.();history.pushState({swipe:true},'','/d/'+d.id);renderDebt(d);
+    window.scrollTo(0,0);document.querySelector('main')?.scrollTo(0,0);
+  };
+  const help=()=>helpable?openSwipeAmount(d):openDetails();
+  $('#swipeHelp').onclick=()=>{if(!swipeBusy)help()};
+  const readButton=card.querySelector('[data-story-details]');
+  readButton.onclick=()=>openDeckStory(d,readButton,openDetails);
+  view.querySelector('.swipe-stage').removeAttribute('aria-busy');
+  $('#swipeSkip').onclick=()=>nextSwipe(true);
+  $('#swipeBack').onclick=()=>previousSwipe();
+  const commitGesture=decision=>{
+    if(decision==='skip')return nextSwipe(true);
+    if(swipeBusy)return;
+    if(card.isConnected&&current?.id===d.id)help();
+  };
+  const enabled=()=>!swipeBusy&&card.isConnected&&document.body.classList.contains('swipe-home')&&!document.querySelector('dialog[open]');
+  card._deckGesture={enabled,commitGesture};
+  window.VNOLSwipe.bind(card,commitGesture,enabled);
+  window.VNOLSwipe.bindTrackpad(view.querySelector('.swipe-stage'),()=>{const active=stack.querySelector('#swipeCard');return active?._deckGesture?.enabled()?active:null},(active,choice)=>active._deckGesture.commitGesture(choice));
+  const prefetch=getSwipeNext(),prefetchEntry=swipePreload;
+  prefetch.then(result=>{
+    if(current!==d||!card.isConnected||swipeBusy||currentRoute()!=='#/')return;
+    if(!result.forward&&swipePreload!==prefetchEntry)return;
+    const under=result.debt?makeSwipeCard(result.debt):Object.assign(document.createElement('article'),{className:'swipe-card deck-end',innerHTML:'<span>ЛЕНТА</span><strong>Истории закончились</strong><p>Все истории можно найти в каталоге.</p>'});
+    under.removeAttribute('id');under.querySelector('h1')?.removeAttribute('id');under.removeAttribute('aria-labelledby');
+    under.classList.add('deck-under');under.setAttribute('aria-hidden','true');under.setAttribute('inert','');
+    if(prefetchEntry&&!result.forward&&result.debt)prefetchEntry.card=under;
+    stack.prepend(under);
+  }).catch(()=>{});
+
+}
+async function animateSwipeSwap(old,next,direction) {
+  if(!old||!old.isConnected||!next)return;
+  const stack=old.parentElement;
+  for(const other of stack.querySelectorAll('.deck-under'))if(other!==next)other.remove();
+  next.classList.remove('deck-under');next.classList.add('swipe-incoming');next.id='swipeIncoming';
+  if(next.querySelector('h1')){next.querySelector('h1').id='swipeIncomingTitle';next.setAttribute('aria-labelledby','swipeIncomingTitle');}
+  next.setAttribute('aria-hidden','true');next.setAttribute('inert','');
+  old.classList.add('swipe-outgoing');old.setAttribute('aria-busy','true');
+  if(next.parentElement!==stack)stack.prepend(next);
+  if(reduceSwipeMotion()||typeof old.animate!=='function')return;
+  const start=old.style.transform||getComputedStyle(old).transform,from=start==='none'?'translate3d(0,0,0)':start;
+  let rendered={m41:0,m42:0};try{rendered=new DOMMatrix(getComputedStyle(old).transform)}catch{}const w=old.offsetWidth;
+  const exitX=direction*(Math.max(Math.abs(rendered.m41),w)+Math.min(120,w*.18)),exitY=rendered.m42*.65;
+  // The next actual story stays at full opacity at all times. Only the front canvas leaves.
+  const exit=old.animate([{transform:from,opacity:1,offset:0},{transform:'translate3d('+exitX+'px,'+exitY+'px,0) rotate('+(direction*3)+'deg)',opacity:0,offset:1}],{duration:Math.round(Math.max(155,Math.min(285,280-100*Math.abs(rendered.m41)/Math.max(w,1)))),easing:'cubic-bezier(.12,.75,.25,1)',fill:'forwards'});
+  let timer;try{await Promise.race([exit.finished.catch(()=>{}),new Promise(r=>{timer=setTimeout(r,370)})]);}finally{clearTimeout(timer);old.style.visibility='hidden';exit.cancel();}
+
+}
+function disableSwipeControls() {
+ view.querySelector('.swipe-stage')?.setAttribute('aria-busy','true');
+}
+async function previousSwipe(){
+ if(swipeBusy||!swipeHistory.length)return;
+ swipeBusy=true;const epoch=++swipeEpoch,old=$('#swipeCard'),d=swipeHistory[swipeHistory.length-1],next=makeSwipeCard(d);
+ disableSwipeControls();
+ try{await animateSwipeSwap(old,next,1);if(epoch!==swipeEpoch||currentRoute()!=='#/')return;swipeForward.push(current);swipeHistory.pop();swipePreload=null;renderSwipeHome(d,next);}
+ finally{if(epoch===swipeEpoch)swipeBusy=false;}
+}
+function openDeckStory(d,trigger,details){
+  if(swipeBusy||document.querySelector('dialog[open]'))return;
+  const dialog=document.createElement('dialog');dialog.className='reading-sheet';if(typeof dialog.showModal!=='function'){details();return;}
+  dialog.setAttribute('aria-labelledby','readHeading');
+  dialog.innerHTML=`<div class="reading-inner"><div class="reading-top"><span>ИСТОРИЯ № ${d.id}</span><button type="button" class="read-close" aria-label="Закрыть историю" autofocus>×</button></div><h2 id="readHeading">${esc(d.title)}</h2><p class="read-by">${esc(d.author||'Автор')}</p><p class="read-story">${esc(d.story)}</p><button class="read-full" type="button">Открыть страницу долга <span aria-hidden="true">↗</span></button></div>`;
+  document.body.append(dialog);
+  dialog.querySelector('.read-close').onclick=()=>dialog.close();
+  dialog.querySelector('.read-full').onclick=()=>{dialog.close();details()};
+  dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close()});
+  dialog.addEventListener('close',()=>{dialog.remove();if(trigger.isConnected)trigger.focus({preventScroll:true})},{once:true});dialog.showModal();
+}
+// Gesture only opens an amount chooser; an explicit second action opens the original transfer flow.
+function openSwipeAmount(d) {
+  if (swipeBusy || document.querySelector('dialog[open]') || current?.id !== d.id) return;
+  const left = Math.max(0, d.amount-d.paid);
+  if (!d.card || d.hidden || left <= 0 || me?.id === d.user_id || mineIds.includes(d.user_id)) return;
+  if (left < minPay) { toast('Остаток меньше минимальной суммы помощи'); return; }
+  const opts = [...new Set([minPay,100,500,1000])].filter(n => n<=left);
+  const el=document.createElement('dialog'); el.className='swipe-sheet';if(typeof el.showModal!=='function'){toast('Для выбора суммы открой историю в современном браузере');return;} el.setAttribute('aria-labelledby','swipeSheetTitle');
+  el.innerHTML=`<div class="swipe-sheet-inner"><button type="button" class="swipe-sheet-close" aria-label="Закрыть" autofocus>×</button><span class="swipe-sheet-eyebrow">СУММА ПОМОЩИ</span><h2 class="display" id="swipeSheetTitle">Сколько хочешь<br>перевести?</h2><p class="swipe-sheet-debt">${esc(d.title)} · осталось ${rub(left)} ₽</p><form novalidate><div class="swipe-sheet-options">${opts.map(n=>`<button type="button" data-amount="${n}">${rub(n)} ₽</button>`).join('')}</div><label class="swipe-sheet-label">Своя сумма<div class="swipe-sheet-field"><input type="text" name="sum" inputmode="numeric" autocomplete="off" placeholder="0" maxlength="15" aria-label="Своя сумма помощи" required><b aria-hidden="true">₽</b></div></label><p class="swipe-sheet-error" role="alert"></p><button type="submit" class="swipe-sheet-continue" disabled>Продолжить</button><p class="swipe-sheet-note">${'На следующем шаге будут реквизиты автора. Сайт не списывает деньги.'}</p></form></div>`;
+  document.body.append(el);
+  const form=el.querySelector('form'), input=form.elements.sum, submit=form.querySelector('[type=submit]'), err=form.querySelector('.swipe-sheet-error');
+  function validate() { const n=Number(input.value.replace(/\D/g,'')); const valid=Number.isSafeInteger(n)&&n>=minPay&&n<=left;err.textContent=input.value&&!valid?(n<minPay?'Минимум '+rub(minPay)+' ₽':'Осталось только '+rub(left)+' ₽'):'';input.setAttribute('aria-invalid',String(!!input.value&&!valid));submit.disabled=!valid; submit.textContent=valid?'Продолжить с '+rub(n)+' ₽':'Продолжить'; form.querySelectorAll('[data-amount]').forEach(b=>{const on=+b.dataset.amount===n;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on))}); return valid?n:0; }
+  function formatSum(){const raw=input.value,caret=input.selectionStart??raw.length, before=raw.slice(0,caret).replace(/\D/g,'').length;const digits=raw.replace(/\D/g,'').slice(0,12);const out=digits?digits.replace(/\B(?=(\d{3})+(?!\d))/g,' '):'';if(raw!==out){input.value=out;let index=0,count=0;while(index<out.length&&count<before){if(/\d/.test(out[index]))count++;index++;}try{input.setSelectionRange(index,index)}catch{}}}
+  input.oninput=()=>{formatSum();validate();};
+  form.querySelectorAll('[data-amount]').forEach(b=>b.onclick=()=>{input.value=b.dataset.amount;formatSum();err.textContent='';validate();});
+  form.onsubmit=e=>{e.preventDefault();const n=validate();if(!n){err.textContent='Укажи сумму от '+rub(minPay)+' до '+rub(left)+' ₽';return;} if(current?.id!==d.id){el.close();return;} history.replaceState({swipe:true},'',location.pathname); el.close(); openXfer(d,n);};
+  el.querySelector('.swipe-sheet-close').onclick=()=>el.close();
+  el.addEventListener('click',e=>{if(e.target===el) el.close();});
+  el.addEventListener('close',()=>el.remove(),{once:true});
+  el.showModal();
+}
+async function nextSwipe(push=true) {
+ if(swipeBusy)return;
+ swipeBusy=true;
+ const epoch=++swipeEpoch,before=current,old=$('#swipeCard');
+ disableSwipeControls();
+ try{
+   const promise=getSwipeNext(), entry=swipePreload;
+   const {debt,forward}=await promise;
+   if(epoch!==swipeEpoch||currentRoute()!=='#/')return;
+   const under=old?.parentElement?.querySelector('.deck-under');const next=debt?((under?.dataset.storyId===String(debt.id)?under:null)||(!forward&&entry?.card)||makeSwipeCard(debt)):null;
+   if(old&&(next||under))await animateSwipeSwap(old,next||under,-1);
+   if(epoch!==swipeEpoch||currentRoute()!=='#/')return;
+   swipePreload=null;
+   if(forward)swipeForward.pop();
+   if(push&&before)swipeHistory.push(before);
+   renderSwipeHome(debt,next);
+ }catch(e){
+   if(epoch===swipeEpoch&&currentRoute()==='#/'){if(before)renderSwipeHome(before);else{view.innerHTML='<div class="swipe-empty"><h1>Не удалось загрузить истории</h1><p>Проверь соединение и попробуй снова.</p><button type="button" class="btn" id="retryDeck">Повторить</button></div>';$('#retryDeck').onclick=()=>nextSwipe(false)}toast('Не удалось загрузить историю. Попробуй ещё раз.');}
+ }finally{if(epoch===swipeEpoch)swipeBusy=false;}
+}
+async function nextDebt() {
+  if (!helpMode) { history.replaceState(null,'','/'); return nextSwipe(false); }
+  renderDebt((await api('/debts/next?after=' + (current?.id || 0))).debt, '/');
+}
+async function randomDebt() {
+  if (!helpMode) { history.replaceState(null,'','/'); return nextSwipe(false); }
+  renderDebt((await api('/debts/random?exclude=' + (current?.id || 0))).debt, '/');
+}
 document.addEventListener('keydown', (e) => {
-  if (document.querySelector('dialog[open]') || !/^#\/(d\/\d+)?$/.test(currentRoute()) || e.target.closest('input,textarea')) return;
-  if (e.key === 'ArrowRight') nextDebt();
-  if (['r', 'R', 'к', 'К'].includes(e.key)) randomDebt();
+  if (e.repeat || (e.target.closest('button,a')&&!e.target.closest('.swipe-actions')) || document.querySelector('dialog[open]') || !/^#\/(d\/\d+)?$/.test(currentRoute()) || e.target.closest('input,textarea,select,[contenteditable=true],nav') || e.altKey || e.ctrlKey || e.metaKey) return;
+  if (document.body.classList.contains('swipe-home')) {
+    if (e.key === 'ArrowLeft' || ['r','R','к','К'].includes(e.key)) { e.preventDefault(); nextSwipe(true); }
+    if (e.key === 'ArrowRight') { e.preventDefault(); $('#swipeHelp')?.click(); }
+    return;
+  }
+  if (e.key === 'ArrowRight') {e.preventDefault();$('#nextBtn')?.click();}
+  if (['r','R','к','К'].includes(e.key)) {e.preventDefault();$('#rndBtn')?.click();}
 });
 
 /* ---------- Вывод собранного автору долга ---------- */
@@ -852,12 +1052,12 @@ async function moderate(d) {
 /* ---------- Выложить долг: помощь → форма ---------- */
 async function newView() {
   if (!me) {
-    if (!current) await randomDebt();
+    if (!current) view.innerHTML='<p class="lead center">Сначала войди в профиль.</p>';
     return openAuth({
       mode: 'register',
       reason: 'Чтобы выложить долг, нужен аккаунт — это 20 секунд.',
       then: () => newView(),
-      cancel: () => { if (location.hash === '#/new') history.replaceState(null, '', current ? '/d/' + current.id : '/'); },
+      cancel: () => { if (location.hash === '#/new') location.hash='#/'; },
     });
   }
   if (me.openDebt) { toast('У тебя уже есть открытый долг — новый можно выложить, когда он закроется'); location.hash = '#/d/' + me.openDebt; return; }
@@ -870,14 +1070,15 @@ async function newView() {
   history.replaceState(null, '', '/#/new');
   document.title = 'Выложить долг · в ноль.';
   document.body.classList.remove('on-debt'); // форма длиннее экрана — футер не прибиваем
-  view.innerHTML = `<div class="narrow">
-    <div class="steps"><span class="done">${paidPost ? '1 · Оплачено ✓' : '1 · Помог ✓'}</span><span class="on">2 · Долг</span></div>
-    <h1 class="page-h display">Твой долг<em>.</em></h1>
+  document.body.classList.add('draft-screen');
+  view.innerHTML = `<section class="publish-screen" aria-labelledby="publish-heading">
+    <ol class="publish-steps" aria-label="Этапы публикации"><li>1. Доступ открыт</li><li aria-current="step">2. История</li></ol>
+    <h1 id="publish-heading">Новая история</h1>
     <form id="f">
       <label>Сколько, ₽<input class="field big" name="amount" inputmode="numeric" maxlength="12" placeholder="25 000" required></label>
       <label>Что за долг<input class="field" name="title" maxlength="80" placeholder="Например: кредитка после переезда" required></label>
       <label>История<textarea class="field" name="story" maxlength="1000" placeholder="Коротко и честно: откуда долг и зачем нужна помощь" required></textarea></label>
-      ${'<label>Карта для переводов<input class="field" name="card" inputmode="numeric" autocomplete="cc-number" maxlength="23" placeholder="0000 0000 0000 0000" required></label>'}
+      ${'<label>Карта для переводов<input class="field" name="card" inputmode="numeric" autocomplete="cc-number" maxlength="23" placeholder="2200 0000 0000 0000" required></label>'}
       <div class="checks">
         <label class="check"><input type="checkbox" name="consentPublic"><span>Даю <a href="/consent-public" target="_blank">согласие на публикацию</a> имени и сведений о долге</span></label>
         <label class="check"><input type="checkbox" name="truth"><span>Мне есть 18, история правдива, долг мой</span></label>
@@ -886,7 +1087,7 @@ async function newView() {
       <div class="err" id="err"></div>
       <button class="btn">Выложить</button>
       <p class="form-note">Помощь приходит переводами прямо на твою карту — сайт деньги не принимает. Каждый перевод засчитывается по чеку. Условия — в <a href="/offer" target="_blank">оферте</a>.</p>
-    </form></div>`;
+    </form><div class="publish-foot"><a href="/offer/">Оферта</a><a href="/privacy/">Конфиденциальность</a></div></section>`;
   const amt = $('[name=amount]');
   amt.oninput = () => { const v = amt.value.replace(/\D/g, '').slice(0, 8); amt.value = v ? rub(Number(v)) : ''; };
   if ($('#f').card) $('#f').card.oninput = cardMask;
@@ -903,70 +1104,95 @@ async function newView() {
     if (!data.cardPublic) return ($('#err').textContent = 'Без согласия номер карты не показать — а значит, и перевести не получится');
     try {
       const r = await api('/debts', data);
-      await loadMe(); loadStats(); toast('Долг опубликован');
+      await loadMe();  toast('Долг опубликован');
       location.hash = '#/d/' + r.id;
-      try { const nd = (await api('/debts/' + r.id)).debt; setTimeout(() => openShare({ kind: 'new', debt: nd }), 700); } catch {}
+      try { const nd = (await api('/debts/' + r.id)).debt; setTimeout(() => {if(current?.id===nd.id&&currentRoute()==='#/d/'+nd.id)openShare({kind:'new',debt:nd})}, 700); } catch {}
     } catch (err) { $('#err').textContent = err.message; }
   };
 }
 
 /* ---------- Кабинет ---------- */
+async function logoutFromProfile(){
+  const b=$('#profileLogout');if(b)b.disabled=true;
+  try{await disablePush().catch(()=>{});await api('/logout',{});await loadMe();history.replaceState(null,'','/');current=null;route()}catch(e){if(b)b.disabled=false;toast(e.message)}
+}
 async function meView() {
-  if (!me) { await randomDebt(); return openAuth({ mode: 'login', then: () => { location.hash = '#/me'; route(); } }); }
-  const r = await api('/my');
-  const total = r.debts.reduce((s, d) => s + Math.max(0, d.amount - d.paid), 0);
-  view.innerHTML = `
-    <h1 class="page-h display">${esc(me.name)}<em>.</em></h1>
-    <div class="stats with-notif">
-      <div class="stat"><b>${rub(r.given)} ₽</b><span>ты погасил другим</span></div>
-      <div class="stat"><b>${rub(total)} ₽</b><span>осталось по твоим долгам</span></div>
+  if (!me) {view.innerHTML='<section class="profile-page profile-empty"><h1>Профиль</h1><p>Войди, чтобы управлять долгами и видеть свою помощь.</p><button id="profEnter" class="btn">Войти</button></section>';$('#profEnter').onclick=()=>openAuth({mode:'login',then:meView});return openAuth({mode:'login',then:meView,cancel:()=>{}});}
+  const profileUser=me;
+  view.innerHTML='<section class="profile-page profile-empty"><p>Загружаем профиль…</p></section>';
+  let r;try{r=await api('/my')}catch(e){if(currentRoute()==='#/me'){view.innerHTML='<section class="profile-page profile-empty"><h1>Не удалось загрузить профиль</h1><button id="profRetry" class="btn">Попробовать снова</button></section>';$('#profRetry').onclick=meView;}return;}
+  if(currentRoute()!=='#/me'||me?.id!==profileUser.id)return;
+  const total=r.debts.reduce((s,d)=>s+Math.max(0,d.amount-d.paid),0), initials=String(me.name||'').trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]||'').join('').toUpperCase()||'П';
+  const open=me.openDebt;
+  history.replaceState(null,'','/me');applyPageRobots('#/me');document.title='Мой профиль · в ноль.';
+  view.innerHTML=`<section class="profile-page">
+    <div class="profile-head"><div class="profile-avatar" aria-hidden="true">${esc(initials)}</div><div class="profile-id"><p>Личный кабинет</p><h1>${esc(me.name)}</h1></div><a class="profile-primary" href="${open?'/d/'+open:'/new'}">${open?'Мой открытый долг':'+ Выложить долг'}</a></div>
+    <div class="profile-metrics"><article><span>Ты помог другим</span><b>${rub(r.given)}<small>₽</small></b><small>Подтверждённые переводы</small></article><article><span>Осталось по твоим долгам</span><b>${rub(total)}<small>₽</small></b><small>${open?'Есть открытый долг':r.debts.length?'Нет открытых долгов':'Историй пока нет'}</small></article></div>
+    <div class="profile-main"><div class="profile-tabs" role="group" aria-label="Твои истории и помощь"><button type="button" data-prof="debts" aria-pressed="true" class="on">Мои долги <span>${r.debts.length}</span></button><button type="button" data-prof="help" aria-pressed="false">Моя помощь <span>${r.helpCount||0}</span></button></div>
+      <div class="profile-list" id="profDebts">${r.debts.length?r.debts.map(d=>{
+        const left=Math.max(0,d.amount-d.paid),pct=d.amount?Math.min(100,d.paid/d.amount*100):0,status=d.hidden?'Скрыт':!left?'Закрыт':!d.card?'Нужна карта':d.verified_at?'Проверен':'Открыт';
+        return `<a class="profile-debt" href="/d/${d.id}"><div><small>№ ${d.id} · ${status}</small><b>${esc(d.title)}</b></div><strong>${left?rub(left)+' ₽':'В ноль ✓'}</strong><div class="profile-progress" role="progressbar" aria-label="Погашено" aria-valuenow="${Math.floor(pct)}" aria-valuemin="0" aria-valuemax="100"><i data-w="${pct.toFixed(1)}"></i></div><small>${Math.floor(pct)}%</small></a>`;
+      }).join(''):'<div class="profile-empty"><b>Пока нет твоих историй</b><p>Если тебе нужна помощь, расскажи о своём долге с помощью кнопки выше.</p></div>'}</div><div class="profile-list" id="profHelp" hidden></div>
     </div>
-    <div class="notif-card"><div><b>Уведомления</b><span id="notifState">…</span></div>${BELL_HTML.replace('bell"', 'bell wide"')}</div>
-    <div class="section-h">Мои долги</div>
-    <div class="list">${r.debts.length ? r.debts.map((d) => `
-      <a class="row" href="#/d/${d.id}">
-        <h3>${esc(d.title)}</h3>
-        <div class="sum">${d.paid >= d.amount ? '<span class="zero">в ноль.</span>' : rub(d.amount - d.paid) + ' ₽'}</div>
-        <div class="bar"><i data-w="${Math.min(100, d.paid / d.amount * 100)}"></i></div>
-        ${d.card || d.paid >= d.amount ? '' : '<div class="wd ready">укажи карту для переводов →</div>'}
-      </a>`).join('') : '<p class="lead">Ты ещё не выкладывал долгов. <a href="#/new">Выложить</a></p>'}</div>
-    ${me.admin ? '<a class="btn ghost adm-link" href="#/admin">Админка →</a>' : ''}
-    <div class="acc-foot"><button class="linkbtn" id="delAccBtn">Удалить аккаунт</button></div>`;
-  view.querySelectorAll('.bar i[data-w]').forEach((i) => { i.style.width = Number(i.dataset.w) + '%'; });
-  $('#delAccBtn').onclick = () => { $('#delAccErr').textContent = ''; $('#delAcc').showModal(); setTimeout(() => $('#delAccForm').password.focus(), 30); };
-  wireBell(view.querySelector('.bell'));
+    <div class="profile-settings"><h2>Настройки</h2><div class="profile-setting"><div><b>Уведомления</b><span id="notifState">Проверяем…</span></div>${BELL_HTML}</div>${me.admin?'<a class="profile-setting profile-admin" href="/admin"><span><b>Управление сервисом</b><span>Админка · только для администратора</span></span><strong aria-hidden="true">→</strong></a>':''}<div class="profile-setting"><div><b>Аккаунт</b><span>Завершить текущий сеанс</span></div><button type="button" class="profile-logout" id="profileLogout">Выйти</button></div><button class="profile-delete" type="button" id="delAccBtn">Удалить аккаунт</button></div>
+  </section>`;
+  const root=view.querySelector('.profile-page'),help=$('#profHelp');let page=0,loaded=false;
+  root.querySelectorAll('[data-w]').forEach(i=>i.style.width=i.dataset.w+'%');
+  async function loadHelp(){
+    help.innerHTML='<div class="profile-empty"><p>Загружаем помощь…</p></div>';
+    try{
+      const data=await api('/my/help?page='+page);if(!root.isConnected)return;
+      help.innerHTML=data.rows.length?data.rows.map(x=>`<${x.debtId?'a':'div'} class="profile-transfer"${x.debtId?' href="/d/'+x.debtId+'"':''}><div><small>${new Date(x.created_at).toLocaleDateString('ru-RU',{timeZone:'Europe/Moscow'})} · Засчитано</small><b>${esc(x.title||'История недоступна')}</b></div><strong>${rub(x.amount)} ₽</strong></${x.debtId?'a':'div'}>`).join(''):'<div class="profile-empty"><b>Пока нет подтверждённых переводов</b><p>Когда помощь засчитают, она появится здесь.</p><a class="btn ghost" href="/">Выбрать историю</a></div>';
+      if(data.total>data.limit){help.insertAdjacentHTML('beforeend',`<div class="profile-pages"><button type="button" id="phPrev" ${page===0?'disabled':''}>← Назад</button><span>${page+1} из ${Math.ceil(data.total/data.limit)}</span><button type="button" id="phNext" ${(page+1)*data.limit>=data.total?'disabled':''}>Далее →</button></div>`);$('#phPrev').onclick=()=>{page--;loadHelp()};$('#phNext').onclick=()=>{page++;loadHelp()};}
+      loaded=true;
+    }catch(e){if(root.isConnected){help.innerHTML='<div class="profile-empty"><p>Не удалось загрузить переводы.</p><button id="phRetry" class="btn ghost">Повторить</button></div>';$('#phRetry').onclick=loadHelp;}}
+  }
+  root.querySelectorAll('[data-prof]').forEach(b=>b.onclick=()=>{const showHelp=b.dataset.prof==='help';root.querySelectorAll('[data-prof]').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',String(x===b))});$('#profDebts').hidden=showHelp;help.hidden=!showHelp;if(showHelp&&!loaded)loadHelp();});
+  $('#profileLogout').onclick=logoutFromProfile;
+  $('#delAccBtn').onclick=()=>{$('#delAccErr').textContent='';$('#delAcc').showModal();setTimeout(()=>$('#delAccForm').password.focus(),30);};
+  wireBell(root.querySelector('.bell'));
 }
 
 /* ---------- Админка: права и баланс по почте ---------- */
 async function adminView() {
   if (!me) { await randomDebt(); return openAuth({ mode: 'login', then: () => { location.hash = '#/admin'; route(); } }); }
   if (!me.admin) { history.replaceState(null, '', '/'); return randomDebt(); }
+  history.replaceState(null,'','/admin');applyPageRobots('#/admin');document.title='Управление · в ноль.';
   view.innerHTML = `
-    <h1 class="page-h display">Админка<em>.</em></h1>
-    <p class="adm-state">Статистика по московскому времени · сутки с 00:00 до 00:00 (UTC+3)</p>
+    <div class="adm-shell">
+    <div class="adm-heading"><div><p class="adm-eyebrow">В ноль. / управление</p><h1 class="page-h display">Админка</h1></div><span class="adm-clock">МСК · UTC+3</span></div>
+    <div class="adm-navigation" role="navigation" aria-label="Разделы управления">
+      <button class="adm-nav active" data-panel="overview" aria-current="page">Обзор</button><button class="adm-nav" data-panel="traffic">Трафик</button><button class="adm-nav" data-panel="payments">Оплаты</button><button class="adm-nav" data-panel="moderation">Проверки <span id="admNavPending"></span></button><button class="adm-nav" data-panel="debts">Долги</button><button class="adm-nav" data-panel="users">Пользователи</button><button class="adm-nav" data-panel="tree">Ёлка</button>
+    </div>
+    <section class="adm-panel" data-section="overview">
+      <h2 class="adm-title">Помощь людям</h2><p class="adm-state">Календарные сутки по Москве, с полуночи. Текущий день ещё не закончился.</p>
+      <div class="adm-sum" id="admSum0"><p class="adm-state">Загружаем сводку…</p></div>
+      <h2 class="adm-title">Оплаты сервиса</h2><p class="adm-state">Только подтверждённые оплаты услуг; переводы людям учитываются отдельно.</p><div class="adm-sum" id="admRevenue"><p class="adm-state">Загружаем оплаты…</p></div>
+      <h2 class="adm-title">Требуют внимания</h2>
+      <div class="adm-attention"><button type="button" class="adm-todo" data-go="moderation"><span>Чеки на проверке</span><strong id="admTodoRc">—</strong><small>Открыть очередь →</small></button><button type="button" class="adm-todo" data-go="moderation"><span>Проверка долгов</span><strong id="admTodoVer">—</strong><small>Открыть очередь →</small></button></div>
+    </section>
+    <section class="adm-panel" data-section="users" hidden><h2 class="adm-title">Найти пользователя</h2>
     <form class="adm-find" id="admFind">
       <input class="field" name="email" type="email" placeholder="Почта пользователя" autocomplete="off" required>
       <button class="btn">Найти</button>
     </form>
     <div class="err" id="admErr"></div>
-    <div id="admUser"></div>
+    <div id="admUser"></div></section><section class="adm-panel" data-section="traffic" hidden>
     <div class="section-h adm-sec">Посещаемость</div>
     <section id="admTraffic" aria-label="Посещаемость сайта"><p class="adm-state">Загружаем посещаемость…</p></section>
-    <div class="section-h adm-sec">Ёлка желаний <span class="adm-count" id="admTreeN"></span></div>
+    </section><section class="adm-panel" data-section="tree" hidden><div class="section-h adm-sec">Ёлка желаний <span class="adm-count" id="admTreeN"></span></div>
     <section id="admTree" aria-label="Ёлка желаний"></section>
-    <div class="section-h adm-sec">Оплаты</div>
+    </section><section class="adm-panel" data-section="payments" hidden><div class="section-h adm-sec">Оплаты</div>
     <div class="adm-pay" id="admPay"></div>
-    <div class="section-h adm-sec">Проверка долгов <span class="adm-count" id="admVerN"></span></div>
+    </section><section class="adm-panel" data-section="moderation" hidden><div class="section-h adm-sec">Проверка долгов <span class="adm-count" id="admVerN"></span></div>
     <div class="adm-verify" id="admVerify"></div>
-    <div class="section-h adm-sec">Первая помощь</div>
-    <div class="adm-entry" id="admEntry"></div>
+
     <div class="section-h adm-sec">Чеки</div>
     <div class="adm-chips" id="admRcTabs">
       <button class="chip on" data-v="flag">На проверке</button><button class="chip" data-v="ok">Принятые</button><button class="chip" data-v="reverted">Отменённые</button>
     </div>
     <div class="adm-list adm-rc" id="admRc"></div>
-    <div class="section-h adm-sec">Сводка</div>
-    <div class="adm-sum" id="admSum0"></div>
+    </section><section class="adm-panel" data-section="debts" hidden>
     <div class="section-h adm-sec">Долги</div>
     <div class="adm-ctl">
       <div class="adm-chips" id="admSort">
@@ -977,7 +1203,23 @@ async function adminView() {
       </div>
       <input class="field adm-q" id="admQ" placeholder="Поиск: почта, название или номер долга" autocomplete="off">
     </div>
-    <div class="adm-list" id="admList"><p class="lead">Загружаем…</p></div>`;
+    <div class="adm-list" id="admList"><p class="lead">Загружаем…</p></div></section>
+    </div>`;
+  const shell = view.querySelector('.adm-shell');
+  const goPanel = (key) => {
+    shell.querySelectorAll('[data-section]').forEach(p => { p.hidden = p.dataset.section !== key; });
+    shell.querySelectorAll('.adm-nav').forEach(b => { const on=b.dataset.panel===key; b.classList.toggle('active',on); if(on)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current'); });
+    const main = shell.closest('main'); if(main)main.scrollTo({top:0}); window.scrollTo({top:0});
+  };
+  shell.querySelectorAll('[data-panel],[data-go]').forEach(b => b.onclick=()=>goPanel(b.dataset.panel||b.dataset.go));
+  const setAttention = (id,n) => {const e=shell.querySelector(id);if(e)e.textContent=String(n); const rc=shell.querySelector('#admTodoRc').textContent, ver=shell.querySelector('#admTodoVer').textContent;const badge=shell.querySelector('#admNavPending');badge.textContent= rc!=='—'&&ver!=='—'&&Number(rc)+Number(ver)>0 ? String(Number(rc)+Number(ver)) : '';};
+  function paginate(box,r,change){
+    if(r.total<=r.limit)return;
+    const nav=document.createElement('nav');nav.className='adm-pagination';nav.setAttribute('aria-label','Страницы списка');
+    nav.innerHTML=`<button type="button" data-prev ${r.page===0?'disabled':''}>← Назад</button><span aria-live="polite">${r.page*r.limit+1}–${Math.min(r.total,(r.page+1)*r.limit)} из ${r.total}</span><button type="button" data-next ${(r.page+1)*r.limit>=r.total?'disabled':''}>Далее →</button>`;
+    nav.querySelector('[data-prev]').onclick=()=>change(r.page-1);nav.querySelector('[data-next]').onclick=()=>change(r.page+1);box.append(nav);
+  }
+
   let email = '';
   const show = (r) => {
     const u = r.user; email = u.email;
@@ -1015,11 +1257,11 @@ async function adminView() {
     try { show(await api('/admin/user', { email: e.target.email.value.trim() })); } catch (err) { $('#admErr').textContent = err.message; }
   };
   // --- чеки автомодерации
-  let rcStatus = 'flag';
+  let rcStatus = 'flag',rcPage=0,rcRequest=0;
   const RC_ST = { flag: 'на проверке', ok: 'принят', reverted: 'зачисление отменено' };
   const loadRc = async () => {
-    let r; try { r = await api('/admin/receipts?status=' + rcStatus); } catch (e) { $('#admRc').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
-    const n = r.counts.flag || 0;
+    const seq=++rcRequest;let r;try{r=await api('/admin/receipts?status='+rcStatus+'&page='+rcPage+'&limit=12');}catch(e){if(shell.isConnected&&seq===rcRequest)$('#admRc').innerHTML=`<p class="err">${esc(e.message)}</p>`;return;}if(!shell.isConnected||seq!==rcRequest)return;rcPage=r.page;
+    const n = r.counts.flag || 0; setAttention('#admTodoRc',n);
     view.querySelector('#admRcTabs [data-v="flag"]').textContent = n ? `На проверке · ${n}` : 'На проверке';
     $('#admRc').innerHTML = r.rows.length ? r.rows.map((c) => `<div class="adm-debt adm-rcrow" data-id="${c.id}">
         <div class="adm-main">
@@ -1033,8 +1275,9 @@ async function adminView() {
           </div>`}
         </div>
       </div>`).join('') : `<p class="lead">${rcStatus === 'flag' ? 'Спорных чеков нет 🎉' : 'Пусто'}</p>`;
+    paginate($('#admRc'),r,page=>{rcPage=page;loadRc()});
     view.querySelectorAll('#admRc .adm-mail').forEach((b) => b.onclick = () => {
-      const f = $('#admFind'); f.email.value = b.dataset.e; f.requestSubmit(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      const f = $('#admFind'); f.email.value = b.dataset.e; goPanel('users'); f.requestSubmit(); window.scrollTo({ top: 0, behavior: 'smooth' });
     });
     view.querySelectorAll('#admRc [data-a]').forEach((b) => b.onclick = async () => {
       const id = b.closest('.adm-rcrow').dataset.id;
@@ -1046,26 +1289,25 @@ async function adminView() {
   };
   view.querySelectorAll('#admRcTabs .chip').forEach((c) => c.onclick = () => {
     view.querySelectorAll('#admRcTabs .chip').forEach((x) => x.classList.toggle('on', x === c));
-    rcStatus = c.dataset.v; loadRc();
+    rcStatus = c.dataset.v; rcPage=0; loadRc();
   });
   // --- список долгов
-  const st = { sort: 'paid', status: 'all', q: '' };
+  const st = { sort: 'paid', status: 'all', q: '', page:0,limit:12 };let debtRequest=0;
   const HID = { 1: 'скрыт админом', 2: 'скрыт жалобами', 3: 'автор удалил аккаунт' };
   const day = (t) => new Date(t).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
   const loadDebts = async () => {
-    const p = new URLSearchParams(st).toString();
-    let r; try { r = await api('/admin/debts?' + p); } catch (e) { $('#admList').innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
+    const seq=++debtRequest,p=new URLSearchParams(st).toString();let r;try{r=await api('/admin/debts?'+p)}catch(e){if(shell.isConnected&&seq===debtRequest)$('#admList').innerHTML=`<p class="err">${esc(e.message)}</p>`;return;}if(!shell.isConnected||seq!==debtRequest)return;st.page=r.page;
     const s = r.summary;
     $('#admSum0').innerHTML = [
-      [`${rub(s.raised)} ₽`, `собрано всего · ${rub(s.payments)} переводов`],
-      [`+${rub(s.raisedDay)} ₽`, `сегодня (МСК) · ${rub(s.paymentsDay)} переводов`],
+      [`${rub(s.raised)} ₽`, `собрано всего · ${rub(s.payments)} ${plural(s.payments,'перевод','перевода','переводов')}`],
+      [`+${rub(s.raisedDay)} ₽`, `сегодня (МСК) · ${rub(s.paymentsDay)} ${plural(s.paymentsDay,'перевод','перевода','переводов')}`],
       [rub(s.debts), `долгов · открыто ${rub(s.open || 0)} · закрыто ${rub(s.closed || 0)}`],
       [rub(s.users), `пользователей · +${rub(s.usersDay)} сегодня (МСК)`],
     ].map(([b, t]) => `<div><b>${b}</b><span>${t}</span></div>`).join('');
     $('#admList').innerHTML = r.rows.length ? r.rows.map((d, i) => {
       const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
       return `<div class="adm-debt${d.hidden ? ' is-hidden' : ''}">
-        <div class="adm-n">${i + 1}</div>
+        <div class="adm-n">${r.page*r.limit+i+1}</div>
         <div class="adm-main">
           <a class="adm-t" href="#/d/${d.id}">№${d.id} · ${esc(d.title)}</a>
           <div class="adm-who"><b>${esc(d.author)}</b> · <button class="linkbtn inline adm-mail" data-e="${esc(d.email)}">${esc(d.email)}</button></div>
@@ -1074,32 +1316,34 @@ async function adminView() {
             <span><b>${rub(d.paid)} ₽</b> из ${rub(d.amount)} ₽${left ? ` · осталось ${rub(left)} ₽` : ' · <span class="zero">в ноль.</span>'}</span>
             <span>${d.helpers} чел. · ${d.payments} перев.${d.day ? ` · <b class="adm-up">+${rub(d.day)} ₽ сегодня</b>` : ''}</span>
             <span>создан ${day(d.created_at)}${d.last_at ? ` · последний перевод ${day(d.last_at)}` : ''}</span>
-            <span>${d.card ? `карта ${fmtCard(d.card)}` : '<b class="adm-warn">без карты</b>'}${d.hidden ? ` · <b class="adm-warn">${HID[d.hidden] || 'скрыт'}</b>` : ''}</span>
+            <span>${d.card_last4 ? `карта •••• ${esc(d.card_last4)}` : '<b class="adm-warn">без карты</b>'}${d.hidden ? ` · <b class="adm-warn">${HID[d.hidden] || 'скрыт'}</b>` : ''}</span>
           </div>
         </div>
       </div>`;
     }).join('') : '<p class="lead">Ничего не нашли</p>';
+    paginate($('#admList'),r,page=>{st.page=page;loadDebts()});
     view.querySelectorAll('#admList .bar i[data-w]').forEach((x) => { x.style.width = Number(x.dataset.w) + '%'; });
     view.querySelectorAll('.adm-mail').forEach((b) => b.onclick = () => {
-      const f = $('#admFind'); f.email.value = b.dataset.e; f.requestSubmit(); window.scrollTo({ top: 0, behavior: 'smooth' });
+      const f = $('#admFind'); f.email.value = b.dataset.e; goPanel('users'); f.requestSubmit(); window.scrollTo({ top: 0, behavior: 'smooth' });
     });
   };
   const chips = (sel, key) => view.querySelectorAll(sel + ' .chip').forEach((c) => c.onclick = () => {
     view.querySelectorAll(sel + ' .chip').forEach((x) => x.classList.toggle('on', x === c));
-    st[key] = c.dataset.v; loadDebts();
+    st[key] = c.dataset.v; st.page=0; loadDebts();
   });
   chips('#admSort', 'sort'); chips('#admStatus', 'status');
-  let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); loadDebts(); }, 300); };
+  let qt; $('#admQ').oninput = (e) => { clearTimeout(qt); qt = setTimeout(() => { st.q = e.target.value.trim(); st.page=0; loadDebts(); }, 300); };
   // Посещаемость: разные видимые вкладки и визиты по московским суткам.
   const trafficBox = $('#admTraffic');
   const yearDay = (value) => value.split('-').reverse().join('.');
   const shortDay = (value) => yearDay(value).slice(0, 5);
   const countText = (v) => v == null ? '—' : rub(v);
+  let trafficRange=30;
   async function loadTraffic() {
     try {
       const r = await api('/admin/traffic');
       if (!trafficBox.isConnected) return;
-      const rows = r.days, now = rows.at(-1), prev = rows.at(-2);
+      const rows=r.days.slice(-trafficRange), now=rows.at(-1), prev=r.days.at(-2);
       const observed = rows.filter(d => d.visits != null);
       const total = observed.reduce((sum, d) => sum + d.visits, 0);
       const max = Math.max(1, ...observed.map(d => d.visits));
@@ -1108,10 +1352,10 @@ async function adminView() {
           <div><b>${countText(now.visits)}</b><span>визитов сегодня · ${shortDay(now.date)}</span></div>
           <div><b>${countText(now.tabs)}</b><span>разных вкладок сегодня</span></div>
           <div><b>${countText(prev.visits)}</b><span>визитов вчера · ${shortDay(prev.date)}</span></div>
-          <div><b>${countText(observed.length ? total : null)}</b><span>визитов за ${observed.length} из 30 дней</span></div>
+          <div><b>${countText(observed.length ? total : null)}</b><span>визитов за ${observed.length} из ${trafficRange} дн.</span></div>
         </div>
         <div class="traffic-detail">
-          <div class="traffic-top"><b>Последние 30 календарных дней · МСК</b>
+          <div class="traffic-top"><b>Календарные дни · МСК</b><div class="adm-chips" aria-label="Интервал посещаемости">${[7,14,30].map(n=>`<button type="button" class="chip ${n===trafficRange?'on':''}" data-range="${n}" aria-pressed="${n===trafficRange}">${n} дн.</button>`).join('')}</div>
             <button type="button" class="chip" id="trafficRefresh">Обновить</button></div>
           <div class="traffic-legend"><span>Визиты</span><span>Разные вкладки</span></div>
           <div class="traffic-chart-scroll"><div class="traffic-chart" aria-label="Посещаемость по дням">${rows.map((d, i) => {
@@ -1124,9 +1368,9 @@ async function adminView() {
           <p class="traffic-pick" aria-live="polite"></p>
           <div class="traffic-table"><table><thead><tr><th scope="col">Дата</th><th scope="col">Визиты</th><th scope="col">Вкладки</th></tr></thead>
             <tbody>${rows.slice().reverse().map(d => `<tr><th scope="row">${yearDay(d.date)}${d.partial ? ' <small>неполный день</small>' : ''}</th><td>${countText(d.visits)}</td><td>${countText(d.tabs)}</td></tr>`).join('')}</tbody></table></div>
-          <p class="adm-state">Сбор начался ${day(r.startedAt)} МСК. До этой даты — нет данных (—), не ноль. Учитываются сигналы, полученные сервером от видимых вкладок основного сайта и ёлки желаний, кроме авторизованных администраторов и распознанных роботов.</p>
+          <details class="adm-method"><summary>Как считаются посещения</summary><p class="adm-state">Сбор начался ${day(r.startedAt)} МСК. До этой даты — нет данных (—), не ноль. Учитываются сигналы, полученные сервером от видимых вкладок основного сайта и ёлки желаний, кроме авторизованных администраторов и распознанных роботов.</p>
           <p class="adm-state">Визит — первая активность за день или возврат после 30 минут без активности. Разные вкладки — отдельные случайные метки за день, не уникальные люди и не просмотры страниц.</p>
-          ${rows.some(d => d.capped) ? '<p class="adm-state adm-warn">Достигнут суточный лимит учёта 500 000 разных вкладок. Часть визитов могла не попасть в статистику.</p>' : ''}
+          </details>${rows.some(d => d.capped) ? '<p class="adm-state adm-warn">Достигнут суточный лимит учёта 500 000 разных вкладок. Часть визитов могла не попасть в статистику.</p>' : ''}
         </div>`;
       const pick = trafficBox.querySelector('.traffic-pick');
       const select = (d) => { pick.textContent = `${yearDay(d.date)} · ${countText(d.visits)} визитов · ${countText(d.tabs)} вкладок${d.partial ? ' · неполный день' : ''}`; };
@@ -1138,7 +1382,7 @@ async function adminView() {
       trafficBox.querySelectorAll('i[data-h]').forEach(i => { i.style.height = i.dataset.h + '%'; });
       const chartScroll = trafficBox.querySelector('.traffic-chart-scroll');
       chartScroll.scrollLeft = chartScroll.scrollWidth;
-      trafficBox.querySelector('#trafficRefresh').onclick = loadTraffic;
+      trafficBox.querySelector('#trafficRefresh').onclick = loadTraffic;trafficBox.querySelectorAll('[data-range]').forEach(x=>x.onclick=()=>{trafficRange=Number(x.dataset.range);loadTraffic()});
     } catch (err) {
       if (trafficBox.isConnected) {
         trafficBox.innerHTML = `<p class="err">${esc(err.message)}</p><button class="btn ghost" type="button">Повторить</button>`;
@@ -1202,7 +1446,8 @@ async function adminView() {
   const KIND = { post: 'Публикация', verify: 'Проверка', threads: 'Бейдж Threads', tip: 'Чаевые сайту', winter: 'Ёлка желаний' };
   const PST = { confirmed: ['оплачено', 'ok'], refunded: ['возврат', 'bad'], canceled: ['отменено', 'off'], authorized: ['резерв', 'wait'], new: ['не оплачено', 'off'] };
   api('/admin/payments').then((r) => {
-    const P = r.periods;
+    if(!shell.isConnected)return;const P = r.periods;
+    $('#admRevenue').innerHTML=[['today','Сегодня (МСК)'],['week','За 7 дней'],['month','За 30 дней'],['all','За всё время']].map(([k,label])=>`<div><b>${rub(P[k].sum)} ₽</b><span>${label} · ${rub(P[k].n)} ${plural(P[k].n,'оплата','оплаты','оплат')}</span></div>`).join('');
     const conv = r.funnel.started ? Math.round(r.funnel.paid / r.funnel.started * 100) : 0;
     const per = (k, t) => `<div class="ap-card"><span>${t}</span><b>${rub(P[k].sum)} ₽</b><em>${P[k].n} ${plural(P[k].n, 'оплата', 'оплаты', 'оплат')}</em></div>`;
     $('#admPay').innerHTML = `${r.on ? '' : '<p class="adm-state">Эквайринг не подключён — нет ключей Т-Банка в vnol.env</p>'}
@@ -1271,6 +1516,7 @@ async function adminView() {
   const loadVerify = async () => {
     const r = await api('/admin/verify').catch(() => null);
     if (!r) return;
+    setAttention('#admTodoVer',r.rows.length);
     $('#admVerN').textContent = r.rows.length ? r.rows.length : '';
     if (!r.rows.length) { $('#admVerify').innerHTML = '<p class="adm-state">Очередь пуста — всё проверено 🎉</p>'; return; }
     const d = r.rows[0];
@@ -1306,29 +1552,8 @@ async function adminView() {
     };
   };
   loadVerify();
-  // Первая помощь: временно отправлять всех на один долг
-  const fmtLeft = (ms) => { const m = Math.max(1, Math.round(ms / 6e4)); return m >= 60 ? `${Math.floor(m / 60)} ч ${m % 60} мин` : `${m} мин`; };
-  const paintEntry = (r) => {
-    const b = r.boost;
-    const imp = b && b.mode === 'important';
-    const until = b ? new Date(b.until).toLocaleTimeString('ru-RU', { timeZone: 'Europe/Moscow', hour: '2-digit', minute: '2-digit' }) + ' МСК' : '';
-    const mskNow = new Date(r.now + 3 * 36e5), toMidnight = Math.max(0.5, Math.round((24 - mskNow.getUTCHours() - mskNow.getUTCMinutes() / 60) * 2) / 2);
-    $('#admEntry').innerHTML = (b
-      ? `<p class="adm-state"><b>Сейчас: 100% первой помощи → ${imp ? '«Важная помощь» (выбор сообщества)' : ''} ${b.id ? `<a href="#/d/${b.id}">долг №${b.id}</a>` : '— нет подходящего долга'}</b>${b.title ? ` · «${esc(b.title)}» · собрано ${rub(b.paid)} из ${rub(b.amount)} ₽` : ''}<br>до ${until} (осталось ${fmtLeft(b.until - r.now)}), потом — обычный режим${imp ? '. Закроется долг — автоматически перейдём к следующему по голосам' : ''}</p>`
-      : `<p class="adm-state">Обычный режим: ${Math.round((1 - r.randomShare) * 100)}% — долг №${r.defaultId}, ${Math.round(r.randomShare * 100)}% — случайный открытый</p>`) +
-      (r.goal ? `<p class="adm-state">🎯 Цель дня: сегодня +${rub(r.goal.today)} ₽ (${r.goal.todayN} ${plural(r.goal.todayN, 'перевод', 'перевода', 'переводов')}), осталось ${rub(r.goal.left)} ₽</p>` : '') +
-      `<div class="adm-imp"><button class="btn adm-imp-on" type="button" id="admImpOn">💗 ${imp ? 'Продлить' : 'Включить'} первую помощь → «Важная помощь» до полуночи</button><span>всех новых — на долг цели дня. Сама «Цель дня» на сайте видна всегда</span></div>` +
-      `<form class="adm-find" id="admEntryForm"><input class="field" name="id" inputmode="numeric" placeholder="№ долга" value="${b && !imp ? b.id : ''}" required><input class="field adm-hours" name="hours" inputmode="decimal" placeholder="часов" value="2" required><button class="btn ghost">${b && !imp ? 'Перезапустить' : 'Включить 100% на долг'}</button>${b ? '<button class="btn ghost" type="button" id="admEntryOff">Выключить</button>' : ''}</form>`;
-    $('#admImpOn').onclick = async () => { try { paintEntry(await api('/admin/entry', { mode: 'important', hours: toMidnight })); toast('Включено до полуночи'); } catch (err) { toast(err.message); } };
-    $('#admEntryForm').onsubmit = async (e) => {
-      e.preventDefault();
-      try { paintEntry(await api('/admin/entry', { id: Number(e.target.id.value), hours: Number(String(e.target.hours.value).replace(',', '.')) })); toast('Включено'); } catch (err) { toast(err.message); }
-    };
-    if ($('#admEntryOff')) $('#admEntryOff').onclick = async () => { try { paintEntry(await api('/admin/entry', { hours: 0 })); toast('Выключено — обычный режим'); } catch (err) { toast(err.message); } };
-  };
-  api('/admin/entry').then(paintEntry).catch(() => {});
   loadDebts(); loadRc();
-  setTimeout(() => $('#admFind').email.focus(), 30);
+
 }
 
 const delAccDlg = $('#delAcc');
@@ -1343,7 +1568,7 @@ $('#delAccForm').onsubmit = async (e) => {
   try {
     await disablePush().catch(() => {});
     await api('/account/delete', { password: pw });
-    closeDelAcc(); await loadMe(); loadStats(); toast('Аккаунт удалён');
+    closeDelAcc(); await loadMe();  toast('Аккаунт удалён');
     current = null; history.replaceState(null, '', '/'); route();
   } catch (err) { $('#delAccErr').textContent = err.message; }
   finally { $('#delAccSubmit').disabled = false; }
@@ -1394,7 +1619,6 @@ async function drawCard({ kind, amount, debt, stats, progress }, seq) {
   ctx.fillStyle = '#1fa35b'; ctx.beginPath(); ctx.arc(P + lw + 16, 180, 11, 0, Math.PI * 2); ctx.fill();
 
   if (kind === 'stats') return drawStats(ctx, stats, W, H, P);
-  if (kind === 'important') return drawImportant(ctx, debt, W, H, P);
   const left = Math.max(0, debt.amount - debt.paid), closed = left <= 0;
   const helpers = debt.helpers || 0;
   const head = kind === 'other' ? (closed ? 'Этот долг закрыли в ноль' : 'Помоги закрыть долг') : kind === 'own' ? (closed ? 'Мой долг в ноль 🎉' : 'Мне уже помогли') : kind === 'new' ? 'Я выложил свой долг' : closed ? 'Я закрыл чужой долг' : 'Я помог закрыть';
@@ -1505,63 +1729,6 @@ function drawParticipationCard(ctx, { kind, amount, progress }, W, H, P) {
   ctx.fillText('От 10 ₽ · напрямую · без регистрации', P, 1810, width);
 }
 
-// Карточка «Важная помощь»: тёмная, розовая — история, которую выбрало сообщество
-function drawImportant(ctx, debt, W, H, P) {
-  const PINK = '#ff7aa8', GREEN = '#4ade80';
-  ctx.fillStyle = '#141512'; ctx.fillRect(0, 0, W, H);
-  const g = ctx.createRadialGradient(W * 0.95, 80, 0, W * 0.95, 80, 1000);
-  g.addColorStop(0, 'rgba(224,69,123,.55)'); g.addColorStop(1, 'rgba(224,69,123,0)');
-  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
-  const g2 = ctx.createRadialGradient(0, H, 0, 0, H, 900);
-  g2.addColorStop(0, 'rgba(74,222,128,.16)'); g2.addColorStop(1, 'rgba(74,222,128,0)');
-  ctx.fillStyle = g2; ctx.fillRect(0, 0, W, H);
-  // логотип
-  ctx.fillStyle = '#ffffff'; ctx.font = '600 60px Unbounded'; ctx.fillText('в ноль', P, 190);
-  const lw = ctx.measureText('в ноль').width;
-  ctx.fillStyle = PINK; ctx.beginPath(); ctx.arc(P + lw + 16, 180, 11, 0, Math.PI * 2); ctx.fill();
-  // плашка
-  const tag = debt.goal ? '♥  ЦЕЛЬ ДНЯ' : '♥  ВАЖНАЯ ПОМОЩЬ';
-  ctx.font = '600 38px Inter'; const tw = ctx.measureText(tag).width + 80;
-  ctx.fillStyle = 'rgba(255,122,168,.18)'; roundRect(ctx, P, 300, tw, 84, 42); ctx.fill();
-  ctx.fillStyle = '#ffb3cd'; ctx.fillText(tag, P + 40, 355);
-  // заголовок
-  const hs = fitFont(ctx, 'Сообщество выбрало', 500, 'Unbounded', 76, W - P * 2);
-  ctx.fillStyle = '#ffffff'; ctx.font = `500 ${hs}px Unbounded`;
-  ctx.fillText('Сообщество выбрало', P, 500);
-  ctx.fillText('эту историю', P, 500 + hs * 1.2);
-  const subT = debt.votes ? `${debt.votes} ${plural(debt.votes, 'голос', 'голоса', 'голосов')} · закрываем вместе` : 'проверено · закрываем вместе';
-  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = `400 ${fitFont(ctx, subT, 400, 'Inter', 44, W - P * 2)}px Inter`;
-  ctx.fillText(subT, P, 500 + hs * 1.2 + 80);
-  // название и история
-  let y = 800;
-  ctx.fillStyle = '#ffffff'; ctx.font = '600 56px Inter';
-  for (const l of wrapLines(ctx, `«${debt.title}»`, W - P * 2, 2)) { ctx.fillText(l, P, y); y += 70; }
-  if (debt.story) {
-    y += 10; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.font = '400 42px Inter';
-    for (const l of wrapLines(ctx, debt.story.replace(/\s+/g, ' '), W - P * 2, 4)) { ctx.fillText(l, P, y); y += 58; }
-  }
-  // осталось
-  const left = Math.max(0, debt.amount - debt.paid);
-  y = Math.max(y + 50, 1120);
-  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = '400 44px Inter'; ctx.fillText('осталось собрать', P, y);
-  const big = rub(left) + ' ₽', size = fitFont(ctx, big, 600, 'Unbounded', 170, W - P * 2);
-  ctx.font = `600 ${size}px Unbounded`; ctx.fillStyle = PINK; ctx.fillText(big, P, y + size + 10);
-  y += size + 80;
-  const pct = Math.min(1, debt.paid / debt.amount);
-  ctx.fillStyle = 'rgba(255,255,255,.14)'; roundRect(ctx, P, y, W - P * 2, 22, 11); ctx.fill();
-  if (pct > 0) { const gr = ctx.createLinearGradient(P, 0, W - P, 0); gr.addColorStop(0, PINK); gr.addColorStop(1, GREEN); ctx.fillStyle = gr; roundRect(ctx, P, y, Math.max(22, (W - P * 2) * pct), 22, 11); ctx.fill(); }
-  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = '400 40px Inter';
-  const got = `собрано ${rub(debt.paid)} из ${rub(debt.amount)} ₽${debt.helpers ? ` · помогли ${debt.helpers}` : ''}`;
-  ctx.font = `400 ${fitFont(ctx, got, 400, 'Inter', 40, W - P * 2)}px Inter`; ctx.fillText(got, P, y + 80);
-  // низ
-  ctx.fillStyle = '#ffffff'; roundRect(ctx, P, H - 330, W - P * 2, 150, 75); ctx.fill();
-  ctx.fillStyle = '#141512'; ctx.font = '500 46px Unbounded';
-  const link = `${SITE}/d/${debt.id}`, cw = ctx.measureText(link).width;
-  ctx.fillText(link, (W - cw) / 2, H - 238);
-  ctx.fillStyle = 'rgba(255,255,255,.6)'; ctx.font = '400 40px Inter';
-  const t2 = 'закроем вместе — любая сумма от 10 ₽';
-  ctx.fillText(t2, (W - ctx.measureText(t2).width) / 2, H - 100);
-}
 // Карточка статистики: сколько собрали вместе + насколько долги близки к нулю
 function drawStats(ctx, s, W, H, P) {
   ctx.fillStyle = '#141512'; ctx.font = '500 64px Unbounded'; ctx.fillText('Вместе собрали', P, 560);
@@ -1624,7 +1791,6 @@ function shareText() {
   }
   if (kind === 'stats') return { text: `На «в ноль.» вместе уже собрали ${rub(stats.raised)} ₽ — ${rub(stats.donations)} ${plural(stats.donations, 'пожертвование', 'пожертвования', 'пожертвований')}, ${rub(stats.debtsClosed)} ${plural(stats.debtsClosed, 'долг закрыт', 'долга закрыто', 'долгов закрыто')} в ноль 💚`, url: `${location.origin}/stats` };
   const url = `${location.origin}/d/${debt.id}`;
-  if (kind === 'important') return { text: `${debt.goal ? 'Цель дня' : 'Важная помощь'} на «в ноль.»: сообщество выбрало историю «${debt.title}» — закрываем её вместе. Осталось ${rub(Math.max(0, debt.amount - debt.paid))} ₽, любая сумма от 10 ₽ 💗`, url };
   const t = kind === 'other' ? (debt.paid >= debt.amount ? `Этот долг закрыли в ноль всем миром 🎉 «${debt.title}»` : `Помогите закрыть долг «${debt.title}» — осталось ${rub(Math.max(0, debt.amount - debt.paid))} ₽. Любая сумма от 10 ₽ 🙏`)
     : `Выложил свой долг на «в ноль.» — помогите закрыть, любая сумма от 10 ₽ 🙏`;
   return { text: t, url };
@@ -1742,7 +1908,7 @@ function paintOnline(n) {
 // Темы долгов: хаб /tema и страница темы /tema/<slug>
 const debtCard = (x, extra = '') => {
   const left = Math.max(0, x.amount - x.paid), pct = Math.min(100, x.paid / x.amount * 100);
-  return `<a class="rec tp-card" href="/d/${x.id}">${extra}
+  return `<a class="rec tp-card" data-nosnippet href="/d/${x.id}">${extra}
     <b>${esc(x.title)}</b><p>${esc(x.story)}</p>
     <span class="rec-bar"><u data-w="${pct.toFixed(1)}"></u></span>
     <span class="rec-foot"><span>${left ? `осталось <b>${rub(left)} ₽</b>` : `<b>в ноль ✓</b> · ${rub(x.amount)} ₽`}</span>${x.verified_at ? `<span class="rec-v">${VERIFIED_ICON}</span>` : ''}</span></a>`;
@@ -1755,7 +1921,7 @@ async function topicsView() {
   let r; try { r = await api('/topics'); } catch { view.innerHTML = '<p class="lead center">Не получилось загрузить</p>'; return; }
   view.innerHTML = `<div class="topics">
     <div class="tp-hero"><span class="section-h">Темы</span><h1 class="display">С чем люди <em>не справляются</em> сами</h1>
-      <p class="lead">Выбери тему, которая откликается, — внутри живые истории и полезные советы, что делать с таким долгом.</p></div>
+      <p class="lead">Выбери тему и посмотри истории: сколько уже собрано и сколько осталось.</p></div>
     <div class="tp-grid">${r.topics.map((t) => `<a class="tp-tile" href="/tema/${t.slug}"><b>${esc(t.name)}</b><span>${esc(t.desc)}</span>
       <em>${t.open ? `${t.open} ${plural(t.open, 'открытый долг', 'открытых долга', 'открытых долгов')} →` : 'смотреть →'}</em></a>`).join('')}</div>
   </div>`;
@@ -1782,7 +1948,7 @@ async function authorView(id) {
   document.body.classList.remove('on-debt');
   let r; try { r = await api('/authors/' + id); } catch { view.innerHTML = '<p class="lead center">Такой страницы нет</p>'; return; }
   const a = r.author, own = me && me.id === a.id, open = a.debts.filter((d) => d.paid < d.amount), done = a.debts.filter((d) => d.paid >= d.amount);
-  history.replaceState(null, '', '/p/' + a.id);
+  history.replaceState(null,'','/p/'+a.id);
   document.title = `${a.name} · в ноль.`;
   const link = `${location.host}/p/${a.id}`;
   view.innerHTML = `<div class="topics author">
@@ -1800,78 +1966,23 @@ async function authorView(id) {
 }
 // Миссия: зачем существует сайт и как всё устроено — для помощников и для авторов
 async function missionView() {
-  history.replaceState(null, '', '/mission');
-  document.title = 'Миссия · в ноль.';
+  history.replaceState(null,'','/mission');document.title='Как это работает · в ноль.';
   document.body.classList.remove('on-debt');
-  let st = null, faq = []; try { [st, faq] = await Promise.all([api('/stats?full=1'), api('/faq').then((r) => r.faq)]); } catch {}
-  const price = (v, d) => rub(v || d);
-  const card = (ic, t, x) => `<div class="ms-card"><i>${ic}</i><b>${t}</b><p>${x}</p></div>`;
-  view.innerHTML = `<div class="mission">
-    <section class="ms-hero">
-      <span class="imp-kicker ms-kicker"><i></i>Миссия</span>
-      <h1 class="display">Чтобы никто не оставался с долгом <em>один на один</em></h1>
-      <p class="lead">Долг — это не приговор и не позор. Чаще всего это болезнь, сокращение, ребёнок, микрозайм «на неделю», который вырос втрое. «в ноль.» — место, где люди помогают друг другу закрыть такие долги до нуля: напрямую, без процентов и без посредников.</p>
-      ${st ? `<div class="ms-nums"><div><b>${rub(st.raised)} ₽</b><span>собрали вместе</span></div><div><b>${rub(st.helpers)}</b><span>${plural(st.helpers, 'человек помог', 'человека помогли', 'человек помогли')}</span></div><div><b>${rub(st.debtsClosed)}</b><span>долгов в ноль</span></div></div>` : ''}
-    </section>
-
-    <section class="ms-sec"><h2 class="display">Во что мы верим</h2>
-      <div class="ms-grid">
-        ${card('→', 'Деньги — напрямую человеку', 'Помощь переводится на карту автора долга. Сайт не держит чужие деньги и не берёт процент с помощи — ни рубля.')}
-        ${card('✓', 'Каждый рубль подтверждён', 'К переводу прикладывается чек из банка. Сайт сверяет его автоматически, и только потом помощь засчитывается в долг.')}
-        ${card('♥', 'Вместе — быстрее', 'Сто человек по 100 ₽ закрывают долг, который один человек тащил бы годами. Даже 10 ₽ — уже движение к нулю.')}
-        ${card('◎', 'Без стыда', 'Помощники остаются анонимными. Авторы рассказывают историю так, как готовы, — без лишних личных данных.')}
-      </div>
-    </section>
-
-    <section class="ms-sec"><h2 class="display">Как это работает</h2>
-      <ol class="ms-steps">
-        <li><b>Автор выкладывает долг</b><span>Рассказывает историю, указывает сумму и карту для переводов.</span></li>
-        <li><b>Люди переводят напрямую</b><span>Любая сумма от ${rub(minPay)} ₽ на карту автора, без регистрации. Можно оставить тёплое пожелание.</span></li>
-        <li><b>Чек проверяется</b><span>Помощник прикладывает чек из банка — сайт проверяет его, и сумма уходит в прогресс долга.</span></li>
-        <li><b>Долг доходит до нуля</b><span>Полоска заполняется, и автор пишет отчёт: как закрыл долг и что изменилось.</span></li>
-      </ol>
-    </section>
-
-    <section class="ms-sec ms-two">
-      <div class="ms-box"><h3>Если хочешь помочь</h3><ul>
-        <li>Открой любой долг или нажми «Следующий» — истории идут по кругу.</li>
-        <li>Переведи сколько не жалко и приложи чек — регистрация не нужна.</li>
-        <li>Смотри на галочку <span class="ms-ic">${VERIFIED_ICON}</span> — такие истории проверила администрация.</li>
-        <li>Под каждым долгом — рекомендации: похожие истории, почти закрытые и те, кому ещё никто не помог.</li>
-        <li>Поделись историей в Threads или Instagram — так долг закроется быстрее.</li>
-      </ul></div>
-      <div class="ms-box"><h3>Если нужен твой долг закрыть</h3><ul>
-        <li>Публикация стоит ${price(publishPrice, 189)} ₽ один раз — это защита от спама и выдуманных историй.</li>
-        <li>Первые 24 часа, пока нет пополнений, долг можно исправить.</li>
-        <li>Карта для переводов — твоя; переводы приходят сразу тебе.</li>
-        <li>Закрыл остаток сам или долг списали — закрой досрочно в один клик.</li>
-        <li>Когда долг в ноль — напиши отчёт с фото справки. Это лучшее «спасибо» тем, кто помог.</li>
-      </ul></div>
-    </section>
-
-    <section class="ms-sec"><h2 class="display">Доверие — главное</h2>
-      <div class="ms-grid">
-        ${card('🛡', `Проверка администрацией · ${price(verifyPrice, 99)} ₽`, 'Автор прикладывает документы о долге и подтверждение карты, модератор проверяет вручную. Проверенный долг получает галочку и стоит выше в списке. Документы удаляются сразу после решения.')}
-        ${card('@', `Бейдж Threads · ${price(threadsPrice, 55)} ₽`, 'Ссылка на живой профиль автора рядом с долгом: видно, что за историей настоящий человек, за ним можно следить.')}
-        ${card('!', 'Жалобы и модерация', 'Любую историю можно отправить на проверку. Подозрительные долги скрываются до решения модератора.')}
-        ${card('🧾', 'Отчёты о закрытии', 'Закрытые долги показывают, чем всё закончилось: фото справки, выписки или пара слов от автора.')}
-      </div>
-      <p class="ms-note">Платные услуги — единственный доход сайта, на них живут сервер и модерация. Помощь долгам всегда идёт напрямую автору и не облагается никакой комиссией.</p>
-    </section>
-
-    <section class="ms-sec ms-community"><h2 class="display">Сообщество выбирает</h2>
-      <p>На странице <a href="#/important">«Важная помощь»</a> собраны только проверенные истории. У каждого — один голос за самую трудную ситуацию. Выбранная история становится <b>целью дня</b>: она видна на всех страницах сайта, и все вместе закрываем её в ноль. Потом — следующую.</p>
-      ${st ? `<p>Сейчас ${st.verifiedPct}% историй проверены администрацией. Вся статистика — открыта: <a href="#/stats">сколько собрали, сколько закрыли и что осталось</a>.</p>` : ''}
-    </section>
-
-    ${faq.length ? `<section class="ms-sec"><h2 class="display">Частые вопросы</h2><div class="ms-faq">${faq.map(([q, a]) => `<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}</div></section>` : ''}
-    <section class="ms-sec"><h2 class="display">Истории по темам</h2><div class="tp-others ms-topics"><a class="topic-chip" href="/tema">Все темы →</a></div></section>
-    <section class="ms-cta">
-      <h2 class="display">Начни с малого</h2>
-      <p>Один перевод от ${rub(minPay)} ₽ — и чей-то долг на шаг ближе к нулю.</p>
-      <div><a class="btn" href="#/">Помочь долгу</a><a class="btn ghost" href="#/important">Важная помощь</a><a class="btn ghost" href="#/new">Выложить свой долг</a></div>
-    </section>
-  </div>`;
+  view.innerHTML='<section class="mission-page"><p>Загружаем…</p></section>';
+  const [statsResult,faqResult]=await Promise.allSettled([api('/stats?full=1'),api('/faq')]);
+  if(currentRoute()!=='#/mission')return;
+  const st=statsResult.status==='fulfilled'?statsResult.value:null,faq=faqResult.status==='fulfilled'?faqResult.value.faq:[];
+  const steps=[['Автор рассказывает историю','Указывает сумму долга, описание и свою карту. Другие видят историю и прогресс.'],['Ты выбираешь, кому помочь','Отправь любую посильную сумму от '+rub(minPay)+' ₽ напрямую автору. Регистрация для помощи не нужна.'],['Подтверди перевод','Приложи чек из банка. Сайт проверит его автоматически или передаст модератору. В прогресс идут только засчитанные переводы.'],['Следи за результатом','Когда долг закрыт, автор может поделиться подтверждением и итогом.']];
+  const price=(v)=>v?rub(v)+' ₽':'';
+  view.innerHTML=`<article class="mission-page">
+    <div class="mission-hero"><div><p class="mission-kicker">Как это работает</p><h1>Вместе.<br>В ноль.</h1><p class="mission-lead">Долг не должен оставлять человека одного. Здесь люди сами выбирают, кому помочь, и переводят деньги напрямую.</p><div class="mission-actions"><a class="btn" href="/">Выбрать историю</a><a class="btn ghost" href="/new">Выложить долг</a></div></div><aside class="mission-principle"><span>Главный принцип</span><strong>0<small>₽</small></strong><b>Комиссия с помощи</b><p>Сервис не принимает деньги, которые ты переводишь автору.</p></aside></div>
+    ${st?`<section class="mission-impact" aria-label="Общая статистика"><div><span>Вместе собрали</span><strong class="monetary">${rub(st.raised)} ₽</strong></div><div><span>Помогли</span><strong>${rub(st.helpers)}</strong><small>${plural(st.helpers,'человек','человека','человек')}</small></div><div><span>Закрыли</span><strong>${rub(st.debtsClosed)}</strong><small>${plural(st.debtsClosed,'долг','долга','долгов')}</small></div><a href="/stats">Вся статистика →</a></section>`:''}
+    <section class="mission-section"><h2>Четыре простых шага.</h2><ol class="mission-steps">${steps.map(([t,d],i)=>`<li><span>0${i+1}</span><div><h3>${t}</h3><p>${d}</p></div></li>`).join('')}</ol></section>
+    <section class="mission-section"><h2>Если нужен свой сбор.</h2><div class="mission-split"><div><h3>Размести историю</h3><p>${paidPost&&publishPrice?'Публикация стоит '+price(publishPrice)+' один раз.':paidPost?'Стоимость доступна при создании истории.':'Право на публикацию можно получить, помогая другим согласно условиям сервиса.'} Доступ к публикации не гарантирует, что долг закроется. Одновременно можно иметь один открытый долг.</p><a href="/new">Создать историю →</a></div><div><h3>Управляй долгом</h3><p>Первые 24 часа, пока нет переводов, историю можно исправить. Если остаток закрыт самостоятельно, можно завершить сбор досрочно. Добавь отчёт, чтобы поблагодарить помощников.</p><a href="/me">Открыть профиль →</a></div></div></section>
+    <section class="mission-section"><h2>Доверие и безопасность.</h2><div class="mission-split"><div><h3>${VERIFIED_ICON} Проверка истории</h3><p>Модератор проверяет документы о долге и карту автора. Галочка показывает результат этой проверки, но не гарантирует возврат средств или закрытие долга.${verifyPrice?' Стоимость — '+price(verifyPrice)+'.':''}</p></div><div><h3>Жалобы</h3><p>Если история кажется подозрительной, нажми «Пожаловаться». Модератор рассмотрит сообщение и при необходимости скроет долг.</p></div><div><h3>Публичные данные</h3><p>Помощники остаются анонимными для других посетителей. Автору важно публиковать только необходимые сведения, закрыв личные данные в документах.</p></div><div><h3>На что живёт сервис</h3><p>Сайт зарабатывает на дополнительных услугах${threadsPrice?' — например, бейдж Threads '+price(threadsPrice):''}, публикациях при включённой плате и добровольных чаевых. Помощь переводится автору без комиссии сервиса.</p></div></div></section>
+    ${faq.length?`<section class="mission-section"><h2>Частые вопросы.</h2><div class="mission-faq">${faq.map(([q,a])=>`<details><summary>${esc(q)}</summary><p>${esc(a)}</p></details>`).join('')}</div></section>`:''}
+    <section class="mission-end"><h2>Начни с малого.</h2><p>Отправлять деньги необязательно. Можно поделиться историей или познакомиться с сервисом.</p><div class="mission-actions"><a class="btn" href="/">К карточкам</a><a class="btn ghost" href="/catalog">Каталог</a><a class="btn ghost" href="/tema">Темы историй</a></div></section>
+  </article>`;
 }
 async function statsView() {
   history.replaceState(null, '', '/stats');
@@ -1879,47 +1990,41 @@ async function statsView() {
   let s;
   try { s = await api('/stats?full=1'); } catch { view.innerHTML = '<p class="lead center">Не получилось загрузить статистику</p>'; return; }
   const pr = s.progress || { open: 0, none: 0, started: 0, half: 0, almost: 0, left: 0 };
-  const PG = [['almost', 'почти закрыты · 90%+', 'pg4'], ['half', 'больше половины', 'pg3'], ['started', 'начали собирать', 'pg2'], ['none', 'ждут первую помощь', 'pg1']];
-  view.innerHTML = `<div class="statpage">
+  const PG = [['almost', 'почти закрыты · 90%+', 'pg4'], ['half', 'больше половины', 'pg3'], ['started', 'начали собирать', 'pg2'], ['none', 'пока без поддержки', 'pg1']];
+  view.innerHTML = `<div class="statpage stats-page-v4">
     <div class="stat-top"><div class="section-h">Статистика «в ноль.»</div><span class="online" id="online" hidden><i></i><b>0</b><span>сейчас на сайте</span></span></div>
+    <div class="stats-tabs" role="tablist" aria-label="Разделы статистики"><button type="button" class="on" role="tab" data-stat="overview" aria-selected="true">Общее</button><button type="button" role="tab" data-stat="progress" aria-selected="false">Прогресс</button><button type="button" role="tab" data-stat="recent" aria-selected="false">Поступления</button></div><section class="stats-panel overview" id="statsOverview" data-panel="overview">
     <h1 class="big-sum display">Вместе собрали<br><em><span id="raisedNum">0</span>&nbsp;₽</em></h1>
-    <p class="lead">за <b id="donNum">0</b> ${plural(s.donations, 'пожертвование', 'пожертвования', 'пожертвований')} — каждое приближает чей-то долг к нулю</p>
+    <p class="lead">за <b id="donNum">0</b> ${plural(s.donations, 'пожертвование', 'пожертвования', 'пожертвований')}</p>
     <div class="stats four">
       <div class="stat"><b>${rub(s.helpers)}</b><span>${plural(s.helpers, 'человек помог', 'человека помогли', 'человек помогли')}</span></div>
       <div class="stat"><b>${rub(s.debtsClosed)}<small> из ${rub(s.debts)}</small></b><span>долгов закрыто в ноль</span></div>
       <div class="stat"><b>${rub(s.avg)} ₽</b><span>средняя помощь</span></div>
       <div class="stat"><b>${rub(s.biggest)} ₽</b><span>самая большая помощь</span></div>
     </div>
-    <div class="verstat">
-      <div class="vs-ring"><svg viewBox="0 0 120 120" aria-hidden="true"><circle cx="60" cy="60" r="52" class="vs-bg"/><circle cx="60" cy="60" r="52" class="vs-fg" stroke-dasharray="0 327"/></svg><b>${s.verifiedPct}%</b></div>
-      <div class="vs-txt"><span class="section-h">Проверенные истории</span>
-        <b>${s.verifiedPct}% историй проверены администрацией</b>
-        <p>${rub(s.verified)} из ${rub(s.verifiable)} долгов с галочкой ${VERIFIED_ICON} — модератор вручную посмотрел документы и карту автора.</p></div>
-    </div>
-    <div class="twocol">
-      <div class="chartcard">
+    </section>
+    <section class="stats-panel progress" data-panel="progress" hidden><div class="chartcard">
         <div class="chart-h"><span class="section-h">Насколько долги близки к нулю</span><span class="chart-sum">${rub(pr.open)} <small>${plural(pr.open, 'открытый', 'открытых', 'открытых')}</small></span></div>
         <div class="pg-bar">${PG.map(([k, , c]) => `<i class="${c}" data-w="${pr.open ? pr[k] / pr.open * 100 : 0}"></i>`).join('')}</div>
         <div class="pg-legend">${PG.map(([k, t, c]) => `<span><i class="${c}"></i>${t}<b>${rub(pr[k])}</b></span>`).join('')}</div>
         ${s.closest.length ? `<div class="pg-close"><span class="section-h">Ближе всего к нулю</span>${s.closest.map((d) => `<a href="#/d/${Number(d.id)}"><span>${esc(d.title)}</span><b>осталось ${rub(d.left)} ₽</b><i class="pg-mini"><u data-w="${Math.min(100, d.paid / d.amount * 100).toFixed(1)}"></u></i></a>`).join('')}</div>` : ''}
         <div class="chart-foot">до нуля всем открытым долгам осталось <b>${rub(pr.left)} ₽</b></div>
-      </div>
-      <div class="chartcard">
-        <div class="section-h">Последние пожертвования</div>
+      </div></section>
+      <section class="stats-panel recent" data-panel="recent" hidden><div class="chartcard"><div class="section-h">Последние пожертвования</div>
         <div class="feed">${s.recent.length ? s.recent.map((r) => `
           <a class="feed-row" href="#/d/${Number(r.debt_id)}"><b>+${rub(r.amount)} ₽</b><span>${esc(r.title)}</span><time>${ago(s.now - r.created_at)}</time></a>`).join('')
           : '<p class="lead">Пока пусто — <a href="#/">стань первым</a></p>'}</div>
-      </div>
-    </div>
+      </div></section>
     <div class="center stat-actions"><a class="btn" href="#/">Помочь долгу</a><button class="btn ghost" id="shareStats" type="button"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Поделиться в Threads / Instagram</button></div>
   </div>`;
+  const tabs=view.querySelectorAll('.stats-tabs button');
+  tabs.forEach(b=>b.onclick=()=>{tabs.forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-selected',String(x===b));});view.querySelectorAll('.stats-panel').forEach(p=>p.hidden=p.dataset.panel!==b.dataset.stat);document.querySelector('main')?.scrollTo(0,0);});
   $('#shareStats').onclick = () => openShare({ kind: 'stats', stats: s });
   countUp($('#raisedNum'), s.raised);
   api('/online').then((r) => paintOnline(r.online)).catch(() => {});
   countUp($('#donNum'), s.donations);
   requestAnimationFrame(() => requestAnimationFrame(() => {
     view.querySelectorAll('.pg-bar i, .pg-mini u').forEach((i) => { i.style.width = i.dataset.w + '%'; });
-    const fg = view.querySelector('.vs-fg'); if (fg) fg.setAttribute('stroke-dasharray', `${(s.verifiedPct / 100 * 326.7).toFixed(1)} 327`);
   }));
 }
 
@@ -2073,90 +2178,80 @@ async function toggleHistory(d) {
     <p class="hist-note">Файлы чеков хранятся ${r.keepDays} дней. Имена и почты жертвователей не показываем.</p>`;
 }
 
-/* ---------- Все долги: список с сортировкой ---------- */
-const LIST_SORTS = [['new', 'Свежие'], ['amount', 'Большие суммы'], ['paid', 'Больше собрано'], ['left', 'Почти в ноль']];
+/* ---------- Каталог: адаптивная пагинация и поиск ---------- */
+const LIST_SORTS = [['new', 'Сначала новые'], ['left', 'Ближе к закрытию'], ['amount', 'Большие суммы'], ['paid', 'Больше собрано']];
 async function listView() {
-  current = null;
-  history.replaceState(null, '', '/#/list');
-  document.title = 'Все долги · в ноль.';
-  const st = { sort: store.get('listSort') || 'new', status: store.get('listStatus') || 'open', offset: 0 };
-  if (!LIST_SORTS.some(([k]) => k === st.sort)) st.sort = 'new';
-  view.innerHTML = `<div class="list">
-    <h1 class="page-h display">Все долги</h1>
-    <div class="list-ctl">
-      <div class="adm-chips" id="lsSort">${LIST_SORTS.map(([k, t]) => `<button class="chip${st.sort === k ? ' on' : ''}" data-v="${k}">${t}</button>`).join('')}</div>
-      <div class="adm-chips" id="lsStatus"><button class="chip${st.status === 'open' ? ' on' : ''}" data-v="open">Открытые</button><button class="chip${st.status === 'closed' ? ' on' : ''}" data-v="closed">Закрытые</button></div>
-    </div>
-    <p class="list-total" id="lsTotal"></p>
-    <div class="list-rows" id="lsRows"></div>
-    <div class="list-more" id="lsMore" aria-hidden="true" hidden>${'<div class="lrow skel"><i></i><i></i><i></i></div>'.repeat(2)}</div>
-    <p class="list-end" id="lsEnd" hidden></p>
-  </div>`;
-  // Бесконечная лента: следующая порция подгружается, когда до конца списка остаётся ~1,5 экрана
-  const rowsBox = $('#lsRows'), more = $('#lsMore'), end = $('#lsEnd');
-  let seq = 0, hasMore = false, loading = false, seen = new Set();
-  const nearEnd = () => more.getBoundingClientRect().top < innerHeight * 2.5;
-  const load = async (append) => {
-    const my = ++seq;
-    if (!append) { st.offset = 0; seen = new Set(); hasMore = false; rowsBox.classList.add('busy'); end.hidden = true; }
-    loading = true; more.hidden = !append;
-    let r; try { r = await api(`/debts?sort=${st.sort}&status=${st.status}&offset=${st.offset}`); }
-    catch (e) { if (my === seq) { loading = false; more.hidden = true; rowsBox.classList.remove('busy'); toast(e.message); } return; }
-    if (my !== seq || !rowsBox.isConnected) return;
-    loading = false;
-    rowsBox.classList.remove('busy');
-    st.offset += r.debts.length;
-    r.debts = r.debts.filter((d) => !seen.has(d.id)); // пока листали, могли появиться новые долги — без повторов
-    r.debts.forEach((d) => seen.add(d.id));
-    $('#lsTotal').textContent = r.total ? `${r.total} ${plural(r.total, 'долг', 'долга', 'долгов')}` : '';
-    const html = r.debts.map((d) => {
-      const left = Math.max(0, d.amount - d.paid), pct = Math.min(100, d.paid / d.amount * 100);
-      return `<a class="lrow" href="#/d/${d.id}">
-        <div class="lrow-top"><b class="lrow-t">${d.verified_at ? `<span class="verified-ic" title="Проверено администрацией">${VERIFIED_ICON}</span>` : ''}${esc(d.title)}</b><span class="lrow-left">${left ? `${rub(left)} ₽` : '<em>в ноль</em>'}</span></div>
-        <p class="lrow-s">${esc(d.story)}</p>
-        <div class="bar lrow-bar"><i data-w="${pct.toFixed(1)}"></i></div>
-        <div class="lrow-meta"><span>собрано ${rub(d.paid)} из ${rub(d.amount)} ₽</span>${d.helpers ? `<span>${d.helpers} ${plural(d.helpers, 'помог', 'помогли', 'помогли')}</span>` : ''}${d.proofs ? `<span class="lrow-pr" title="Есть подтверждения">📎 ${d.proofs}</span>` : ''}<span>${esc(d.author)} · ${ago(r.now - d.created_at)}</span></div>
-      </a>`;
-    }).join('');
-    if (append) rowsBox.insertAdjacentHTML('beforeend', html); else rowsBox.innerHTML = html || `<p class="lead center">${st.status === 'closed' ? 'Закрытых долгов пока нет' : 'Открытых долгов нет'}</p>`;
-    rowsBox.querySelectorAll('.bar i[data-w]').forEach((x) => { x.style.width = Number(x.dataset.w) + '%'; x.removeAttribute('data-w'); });
-    hasMore = r.more;
-    more.hidden = !hasMore;
-    end.hidden = hasMore || !seen.size || seen.size < 6;
-    end.textContent = st.status === 'closed' ? 'Это все закрытые долги 💚' : 'Ты долистал до конца — спасибо, что смотришь 💚';
-    if (hasMore && nearEnd()) load(true); // экран высокий — сразу догружаем ещё
-  };
-  const io = new IntersectionObserver((es) => {
-    if (!more.isConnected) return io.disconnect();
-    if (es.some((e) => e.isIntersecting) && hasMore && !loading) load(true);
-  }, { rootMargin: '0px 0px 150% 0px' });
-  io.observe(more);
-  // запасной путь (старые браузеры, фоновые вкладки): проверяем и при прокрутке
-  let tick = 0;
-  const onScroll = () => {
-    if (!more.isConnected) return removeEventListener('scroll', onScroll);
-    if (tick) return;
-    tick = setTimeout(() => { tick = 0; if (hasMore && !loading && nearEnd()) load(true); }, 120);
-  };
-  addEventListener('scroll', onScroll, { passive: true });
-  const chips = (sel, key) => view.querySelectorAll(sel + ' .chip').forEach((c) => c.onclick = () => {
-    view.querySelectorAll(sel + ' .chip').forEach((x) => x.classList.toggle('on', x === c));
-    st[key] = c.dataset.v; store.set(key === 'sort' ? 'listSort' : 'listStatus', c.dataset.v); load(false);
-  });
-  chips('#lsSort', 'sort'); chips('#lsStatus', 'status');
-  load(false);
+  current=null;
+  history.replaceState(null,'','/catalog'); document.title='Каталог историй · в ноль.';
+  const st={sort:store.get('listSort')||'new',status:store.get('listStatus')||'open',q:'',page:0,total:0};
+  if(!LIST_SORTS.some(([k])=>k===st.sort))st.sort='new';
+  if(!['open','closed'].includes(st.status))st.status='open';
+  const arrow='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>';
+  view.innerHTML=`<section class="list-page catalog-page" aria-label="Каталог историй">
+   <div class="catalog-heading"><div><h1>Истории<span>.</span></h1><p id="lsTotal" role="status" aria-live="polite">Загружаем истории…</p></div><a href="/" class="catalog-back">К карточкам ${arrow}</a></div>
+   <div class="catalog-controls"><div class="catalog-status" id="lsStatus" role="group" aria-label="Статус истории"><button type="button" aria-pressed="${st.status==='open'}" class="${st.status==='open'?'on':''}" data-v="open">Нужна помощь</button><button type="button" aria-pressed="${st.status==='closed'}" class="${st.status==='closed'?'on':''}" data-v="closed">Закрытые</button></div>
+   <div class="catalog-query"><form id="lsSearch" role="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg><input id="lsQuery" type="search" maxlength="80" autocomplete="off" placeholder="Поиск" aria-label="Поиск по историям"><button id="lsClear" type="button" aria-label="Очистить поиск" hidden>×</button></form>
+   <label class="catalog-sort"><span class="swipe-sr">Сортировка</span><select id="lsSort">${LIST_SORTS.map(([k,t])=>`<option value="${k}" ${k===st.sort?'selected':''}>${t}</option>`).join('')}</select><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><path d="m5 8 5 5 5-5"/></svg></label></div></div>
+   <div class="catalog-grid" id="lsRows" aria-busy="true"><div class="catalog-state"><p>Загружаем истории…</p></div></div>
+   <div class="catalog-pagination"><button id="lsPrev" type="button" aria-label="Предыдущая страница" disabled>${arrow}<span>Назад</span></button><span id="lsPage" aria-live="polite"></span><button id="lsNext" type="button" aria-label="Следующая страница" disabled><span>Дальше</span>${arrow}</button></div>
+  </section>`;
+  const root=view.querySelector('.catalog-page'),box=$('#lsRows'),query=$('#lsQuery');
+  let seq=0, size=1, columns=1,timer,observer;
+  function geometry(){const cols=box.clientWidth>=670?2:1,compact=cols===1&&box.clientHeight>=246&&box.clientHeight<324,minH=cols===2?188:compact?118:157,rows=Math.max(1,Math.min(3,Math.floor((box.clientHeight+10)/(minH+10))));return {cols,limit:cols*rows,rows,compact};}
+  function applyGeometry(){const {cols,limit,rows,compact}=geometry();box.style.setProperty('--cat-cols',cols);box.style.setProperty('--cat-rows',rows);box.dataset.density=compact?'compact':'normal';return {cols,limit};}
+  function escapeStory(d){const paid=Math.max(0,Math.min(d.amount,d.paid)),left=Math.max(0,d.amount-paid),pct=d.amount?Math.min(100,Math.max(0,paid/d.amount*100)):0;const digits=String(left||d.amount).length;
+   return `<a class="catalog-card" href="/d/${d.id}"><div class="catalog-person"><span>${esc(d.author||'Автор')}${d.verified_at?' <span class="catalog-verified" title="История проверена" aria-label="История проверена">'+VERIFIED_ICON+'</span>':''}</span><span>${left?'Осталось':'Закрыто'}</span></div><div class="catalog-money" data-digits="${digits}">${rub(left||d.amount)}<small>₽</small></div><div class="catalog-content"><h2>${esc(d.title)}</h2><p>${esc(d.story)}</p></div><div class="catalog-bottom"><div class="catalog-progress" role="progressbar" aria-label="Собрано" aria-valuenow="${Math.floor(pct)}" aria-valuemin="0" aria-valuemax="100"><span data-w="${pct.toFixed(1)}"></span></div><span class="catalog-pct">${Math.floor(pct)}%</span><span class="catalog-open" aria-hidden="true">${arrow}</span></div></a>`;
+  }
+  async function load(){
+   const my=++seq, offset=st.page*size;
+   $('#lsPrev').disabled=true;$('#lsNext').disabled=true;box.setAttribute('aria-busy','true');
+   try{
+    const r=await api('/debts?'+new URLSearchParams({sort:st.sort,status:st.status,offset:String(offset),limit:String(size),q:st.q}));
+    if(!root.isConnected||my!==seq)return;
+    st.total=r.total;const max=Math.max(0,Math.ceil(st.total/size)-1);
+    if(st.page>max){st.page=max;return load();}
+    $('#lsTotal').textContent=st.total?rub(st.total)+' '+plural(st.total,'история','истории','историй'):(st.q?'Ничего не найдено':'Пока нет историй');
+    $('#lsPage').textContent=st.total?(st.page+1)+' из '+(max+1):'';
+    box.innerHTML=r.debts.length?r.debts.map(escapeStory).join(''):`<div class="catalog-state"><b>${st.q?'Ничего не найдено':st.status==='closed'?'Здесь пока нет закрытых историй':'Пока нет открытых историй'}</b><p>${st.q?'Попробуй другой запрос или очисти поиск.':'Новые истории будут появляться здесь.'}</p>${st.q?'<button type="button" id="lsReset">Очистить поиск</button>':st.status==='closed'?'<button type="button" id="lsReset">Открытые истории</button>':''}</div>`;
+    box.querySelectorAll('[data-w]').forEach(x=>x.style.width=x.dataset.w+'%');
+    const reset=$('#lsReset');if(reset)reset.onclick=()=>{if(st.q){query.value='';doSearch();}else root.querySelector('[data-v=open]').click();};
+    $('#lsPrev').disabled=st.page===0;$('#lsNext').disabled=st.page>=max;
+   }catch(e){if(root.isConnected&&my===seq){box.innerHTML='<div class="catalog-state"><b>Не удалось загрузить истории</b><p>Проверь соединение и попробуй снова.</p><button id="lsRetry" type="button">Попробовать снова</button></div>';$('#lsRetry').onclick=load;$('#lsTotal').textContent='Ошибка загрузки';$('#lsPage').textContent='';}}
+   finally{if(root.isConnected&&my===seq)box.removeAttribute('aria-busy');}
+  }
+  function doSearch(){clearTimeout(timer);const next=query.value.trim();$('#lsClear').hidden=!query.value;if(st.q===next)return;st.q=next;st.page=0;load();}
+  query.oninput=()=>{$('#lsClear').hidden=!query.value;clearTimeout(timer);timer=setTimeout(doSearch,220)};
+  $('#lsSearch').onsubmit=e=>{e.preventDefault();doSearch();query.blur()};
+  $('#lsClear').onclick=()=>{query.value='';doSearch();query.focus()};
+  $('#lsPrev').onclick=()=>{if(st.page>0){st.page--;load();}};
+  $('#lsNext').onclick=()=>{if((st.page+1)*size<st.total){st.page++;load();}};
+  $('#lsSort').onchange=e=>{st.sort=e.target.value;st.page=0;store.set('listSort',st.sort);load();};
+  root.querySelectorAll('#lsStatus button').forEach(b=>b.onclick=()=>{if(st.status===b.dataset.v)return;st.status=b.dataset.v;st.page=0;store.set('listStatus',st.status);root.querySelectorAll('#lsStatus button').forEach(x=>{x.classList.toggle('on',x===b);x.setAttribute('aria-pressed',String(x===b))});load();});
+  const first=applyGeometry();size=first.limit;columns=first.cols;
+  const onResize=()=>{if(!root.isConnected){observer?.disconnect();removeEventListener('resize',onResize);clearTimeout(timer);return;}const firstIndex=st.page*size;const next=applyGeometry();if(next.limit!==size||next.cols!==columns){size=next.limit;columns=next.cols;st.page=Math.floor(firstIndex/size);load();}};
+  if(window.ResizeObserver){observer=new ResizeObserver(onResize);observer.observe(box);}
+  addEventListener('resize',onResize); root._catalogDispose=()=>{observer?.disconnect();removeEventListener('resize',onResize);clearTimeout(timer);seq++;};load();
 }
-
 /* ---------- Роутер ---------- */
+let lastRouteForDialogs=null;
+function applyPageRobots(h) {
+  const publicPages=new Set(['#/','#/list','#/stats','#/mission','#/tema','#/legal']);
+  const priv=!(publicPages.has(h)||/^#\/tema\/[a-z-]+$/.test(h));
+  const preview=document.documentElement.dataset.seoPreview==='1';
+  const robots=document.querySelector('meta[name=robots]');if(robots)robots.content=preview||priv?'noindex, follow':'index, follow, max-image-preview:large';
+  const canonical=document.querySelector('link[rel=canonical]');
+  if(canonical){const key=h==='#/list'?'/catalog':h==='#/legal'?location.pathname:h==='#/'?'/':h.slice(1);canonical.href=new URL(key,canonical.href||location.origin).href}
+}
 async function route() {
-  const h = currentRoute();
-  const winterLink = document.querySelector('.winter-invite a');
-  if (winterLink) winterLink.parentElement.hidden = h !== '#/';
-  helpMode = false;
-  document.querySelectorAll('nav .nav-stats').forEach((a) => a.classList.toggle('on', a.getAttribute('href') === h));
+  const h=currentRoute();if(h==='#/important'){history.replaceState(null,'','/catalog');return route()}applyPageRobots(h);
+  if(lastRouteForDialogs!==null&&lastRouteForDialogs!==h){document.querySelectorAll('dialog[open]').forEach(x=>x.close());}
+  lastRouteForDialogs=h;view.querySelector('.catalog-page')?._catalogDispose?.();view.querySelector('.swipe-stage')?._wheelUnbind?.();for(const c of view.querySelectorAll('.swipe-card'))c._vnolUnbind?.();document.body.classList.remove('draft-screen');
+  swipeEpoch++; swipeBusy = false; swipePreload=null; document.body.classList.remove('swipe-home');
+  helpMode = false; document.body.classList.toggle('flow-page',h!=='#/'&&h!=='#/list');document.documentElement.classList.toggle('flow-page',h!=='#/'&&h!=='#/list');
+  document.querySelectorAll('header .mast-link,header .mast-cta,header .header-profile').forEach(a=>{const on=a.getAttribute('href')===h.slice(1);a.classList.toggle('on',on);if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current');});
   document.body.classList.toggle('on-debt', /^#\/(d\/\d+)?$/.test(h) || h === '#/new');
-  window.scrollTo(0, 0);
-  paintStrip();
+  window.scrollTo(0, 0); document.querySelector('main')?.scrollTo(0,0);
+
   let m;
   { const t = h.match(/^#\/reset\/([a-f0-9]{64})$/); if (t) { // ссылка из письма: токен убираем из адресной строки и истории
     resetToken = t[1];
@@ -2171,6 +2266,7 @@ async function route() {
     if (!me) openAuth({ mode: h.slice(2) });
     return;
   }
+  if(h==='#/404'){if(!view.querySelector('.seo-not-found'))view.innerHTML='<section class="seo-not-found"><h1>Страница не найдена</h1><p>Проверь ссылку или перейди в каталог.</p><a class="btn" href="/catalog">Все долги</a></section>';return;}
   if (h === '#/new') return newView();
   if (h === '#/me') return meView();
   if (h === '#/stats') return statsView();
@@ -2179,16 +2275,16 @@ async function route() {
   { const t = h.match(/^#\/tema\/([a-z-]{2,40})$/); if (t) return topicView(t[1]); }
   { const t = h.match(/^#\/p\/(\d{1,12})$/); if (t) return authorView(Number(t[1])); }
   if (h === '#/list') return listView();
-  if (h === '#/important') return importantView();
   if (h === '#/admin') return adminView();
   if (h === '#/legal') { // текст оферты / политики отдаёт сервер — оставляем как есть
     if (!view.querySelector('.legal')) { history.replaceState(null, '', '/'); return randomDebt(); }
     return;
   }
   if ((m = h.match(/^#\/d\/(\d{1,12})$/))) {
-    if (current && current.id === Number(m[1]) && view.querySelector('.amount')) return history.replaceState(null, '', '/d/' + current.id);
-    try { return renderDebt((await api('/debts/' + m[1])).debt); } catch { return nextDebt(); }
+    if (current && current.id === Number(m[1]) && view.querySelector('.amount')) return history.replaceState(null,'','/d/'+current.id);
+    try { return renderDebt((await api('/debts/' + m[1])).debt); } catch {view.innerHTML='<section class="demo-document"><h1>История не найдена</h1><p>Возможно, её удалили или ссылка устарела.</p><a class="btn" href="/catalog">Посмотреть все долги</a></section>';return;}
   }
+  if(h==='#/'&&history.state?.deck&&deckLast)return renderSwipeHome(deckLast);
   current = null; return randomDebt();
 }
 window.addEventListener('hashchange', route);
@@ -2197,13 +2293,13 @@ document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="/"]');
   if (!a || a.target || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   const u = new URL(a.href);
-  if (!/^\/(tema(\/[a-z-]{2,40})?|p\/\d{1,12}|d\/\d{1,12}|mission|stats)\/?$/.test(u.pathname)) return;
+  if (!/^\/(tema(\/[a-z-]{2,40})?|p\/\d{1,12}|d\/\d{1,12}|mission|stats|catalog|important|admin|me|new|login|register)\/?$/.test(u.pathname)) return;
   e.preventDefault();
   history.pushState(null, '', u.pathname);
   route();
 });
 window.addEventListener('popstate', () => { if (!location.hash) route(); });
-loadMe().then(route); loadStats();
+loadMe().then(route);
 
 /* ---------- Сейчас онлайн и суточная посещаемость ---------- */
 window.vnolPresence(paintOnline);
@@ -2359,63 +2455,6 @@ function publishChoice() {
   };
 }
 
-/* ---------- Важная помощь: сообщество выбирает, какой проверенный долг закрывать вместе ---------- */
-async function importantView() {
-  document.title = 'Важная помощь · в ноль.';
-  document.body.classList.remove('on-debt');
-  let r;
-  try { r = await api('/important'); } catch { view.innerHTML = '<p class="lead center">Не получилось загрузить</p>'; return; }
-  const left = (d) => Math.max(0, d.amount - d.paid);
-  const f = r.featured;
-  const pct = f ? Math.min(100, f.paid / f.amount * 100) : 0;
-  const voteBtn = (d, big) => me && me.id === d.user_id ? '' : `<button class="imp-vote${r.mine === d.id ? ' on' : ''}${big ? ' big' : ''}" data-id="${d.id}" type="button" aria-pressed="${r.mine === d.id}">
-      <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 17s-6.5-3.8-6.5-8.6A3.7 3.7 0 0 1 10 6.3a3.7 3.7 0 0 1 6.5 2.1C16.5 13.2 10 17 10 17z"/></svg>
-      <span>${r.mine === d.id ? 'Мой выбор' : 'Выбрать'}</span><b>${d.votes}</b></button>`;
-  setTimeout(() => paintGoal(view), 0);
-  view.innerHTML = `<div class="imp">
-    <div class="imp-hero">
-      <span class="imp-kicker"><i></i>Важная помощь</span>
-      <h1 class="display">Закрываем <em>вместе</em> одну историю</h1>
-      <p class="lead">Из проверенных долгов сообщество выбирает самую трудную ситуацию — и все вместе закрываем её в ноль. Потом — следующую.</p>
-    </div>
-    ${r.goal ? goalHtml(r.goal, true) : ''}
-    ${f ? `<a class="imp-feat" href="#/d/${f.id}">
-      <div class="imp-feat-top"><span class="imp-badge">${f.votes ? `Выбор сообщества · ${f.votes} ${plural(f.votes, 'голос', 'голоса', 'голосов')}` : 'Осталось меньше всего'}</span><span class="verified-ic" title="Проверено администрацией">${VERIFIED_ICON}</span></div>
-      <h2>${esc(f.title)}</h2>
-      <p class="imp-story">${esc(f.story)}</p>
-      <div class="imp-left"><span>осталось</span><b>${rub(left(f))} ₽</b><small>из ${rub(f.amount)} ₽</small></div>
-      <div class="bar imp-bar"><i data-w="${pct.toFixed(1)}"></i></div>
-      <div class="imp-meta"><span>${esc(f.author)}</span><span>${f.helpers ? `${f.helpers} ${plural(f.helpers, 'человек помог', 'человека помогли', 'человек помогли')}` : 'будь первым'}</span></div>
-      <span class="btn imp-help">Помочь закрыть →</span>
-    </a>
-    <button class="btn ghost imp-share" type="button" id="impShare"><svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2.5v10M6 6.5l4-4 4 4M4 11v4.5A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5V11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>Поделиться историей в Threads / Instagram</button>` : `<div class="imp-empty"><b>Пока нет проверенных открытых долгов</b><p>Как только авторы пройдут проверку, они появятся здесь.</p></div>`}
-    <div class="imp-how">
-      <div><i>1</i><b>Только проверенные</b><span>Модератор проверил документы и карту автора</span></div>
-      <div><i>2</i><b>Выбирает сообщество</b><span>У каждого один голос — за самую трудную ситуацию</span></div>
-      <div><i>3</i><b>Закрываем вместе</b><span>Долг с большинством голосов — наверху, пока не будет в ноль</span></div>
-    </div>
-    ${r.candidates.length > 1 || (f && !me) ? `<div class="imp-list-h"><h2>Кандидаты</h2><span>${r.voters} ${plural(r.voters, 'человек выбрал', 'человека выбрали', 'человек выбрали')}</span></div>
-    ${me ? '' : '<p class="imp-login">Чтобы голосовать, <button class="linkbtn inline" id="impLogin" type="button">войди</button> — один голос на аккаунт.</p>'}
-    <div class="imp-list">${r.candidates.map((d, i) => `<div class="imp-row${i === 0 ? ' first' : ''}">
-        <span class="imp-n">${i + 1}</span>
-        <a class="imp-row-main" href="#/d/${d.id}"><b>${esc(d.title)}</b><span>${esc(d.story.slice(0, 120))}${d.story.length > 120 ? '…' : ''}</span>
-          <i class="imp-mini"><u data-w="${Math.min(100, d.paid / d.amount * 100).toFixed(1)}"></u></i></a>
-        <span class="imp-row-left">${rub(left(d))} ₽<small>осталось</small></span>
-        ${voteBtn(d)}
-      </div>`).join('')}</div>` : ''}
-    ${r.closed.length ? `<div class="imp-done"><span class="section-h">Уже закрыли вместе</span>${r.closed.map((d) => `<a href="#/d/${d.id}">✓ ${esc(d.title)} · ${rub(d.amount)} ₽</a>`).join('')}</div>` : ''}
-  </div>`;
-  requestAnimationFrame(() => requestAnimationFrame(() => view.querySelectorAll('.imp-bar i, .imp-mini u').forEach((x) => { x.style.width = x.dataset.w + '%'; })));
-  if ($('#impShare')) $('#impShare').onclick = () => openShare({ kind: 'important', debt: { ...f, goal: r.goal && r.goal.id === f.id ? r.goal : null } });
-  if ($('#impLogin')) $('#impLogin').onclick = () => openAuth({ mode: 'login', then: () => importantView() });
-  view.querySelectorAll('.imp-vote').forEach((b) => b.onclick = async (e) => {
-    e.preventDefault(); e.stopPropagation();
-    if (!me) return openAuth({ mode: 'login', reason: 'Чтобы голосовать, нужен аккаунт — один голос на человека.', then: () => importantView() });
-    b.disabled = true;
-    try { const x = await api(`/debts/${b.dataset.id}/vote`, {}); toast(x.mine ? 'Голос отдан — спасибо!' : 'Голос снят'); importantView(); }
-    catch (err) { toast(err.message); b.disabled = false; }
-  });
-}
 // Возврат со страницы оплаты банка
 {
   const q = new URLSearchParams(location.search).get('pay');

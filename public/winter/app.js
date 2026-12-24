@@ -51,7 +51,7 @@ function totals(){
  $('#total').textContent=n;
  $('#done').textContent=rows.filter(w=>w.state==='received').length;
  $('#waiting').textContent=rows.filter(w=>w.state==='waiting').length;
- $('.top aside button:last-child').classList.toggle('busy',!!gifts.size||!!own);
+ $('.top aside [data-action=account]').classList.toggle('busy',!!gifts.size||!!own);
 }
 function update(){
  totals();
@@ -71,6 +71,7 @@ function route(){
  modal.close();
  const hash=location.hash;
  base=['#list','#stats'].includes(hash)?hash:'#feed';
+ document.querySelectorAll('.top nav a').forEach(a=>{const on=a.getAttribute('href')===base;if(on)a.setAttribute('aria-current','page');else a.removeAttribute('aria-current')});
  $('#home').hidden=base!=='#feed';
  $('#content').replaceChildren();
  update();

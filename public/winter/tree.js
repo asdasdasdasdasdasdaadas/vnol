@@ -265,6 +265,7 @@ const cancelGesture=treeGestures(stage,{
  tap(button){button.click()}
 });
 window.winter.treeReady=true;
+stage.classList.add("tree-ready");
 window.addEventListener('winter-focus',followLink);
 followLink();
 requestAnimationFrame(frame);

@@ -44,7 +44,7 @@ test('winter checkout, publication, private delivery and refund',{timeout:20000}
  };
  const draft={name:'Маша',city:'Москва',title:'Плед',charm:5,urls:['https://ozon.ru/item'],addresses:{Ozon:'only-santa'},consent:true,public:true,terms:true,amount:1};
  assert.match(await (await fetch(origin+'/winter/')).text(),/live\.js/);
- assert.match(await (await fetch(origin+'/')).text(),/<a href="\/winter\/"><strong>Ёлка желаний<\/strong>/);
+ const rootHtml=await (await fetch(origin+'/')).text(); assert.match(rootHtml,/data-winter-enabled="1"/); assert.match(rootHtml,/class="mast-link mast-season" href="\/winter\/"/);
  await guest();await stranger();
  await guest('winter/pay',draft,401);
  const password='test-account-2026';

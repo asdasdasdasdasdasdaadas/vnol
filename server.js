@@ -25,6 +25,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const HOST = process.env.HOST || '0.0.0.0';          // на сервере за Caddy — 127.0.0.1
 const PUBLIC_URL = (process.env.PUBLIC_URL || `http://localhost:${PORT}`).replace(/\/$/, '');
 const IS_HTTPS = PUBLIC_URL.startsWith('https://');
+// HTTP development copies are not indexable; canonical HTTPS production stays indexable.
+const SEO_NOINDEX = !IS_HTTPS;
 const TRUST_PROXY = process.env.TRUST_PROXY === '1'; // включить, если сайт стоит за nginx / Cloudflare
 const TG = {                                    // уведомления в Telegram-канал (необязательно)
   token: process.env.TG_BOT_TOKEN || '',          // токен бота от @BotFather
@@ -659,6 +661,7 @@ const DEBT_SELECT = `
   FROM debts d JOIN users u ON u.id = d.user_id`;
 // Показываем только долги с картой для переводов: без неё помочь нельзя. Автор и админ видят свой долг всегда.
 const OPEN = 'd.paid < d.amount AND d.hidden = 0 AND d.card IS NOT NULL';
+const PUBLIC_OPEN = OPEN + " AND d.user_id NOT IN (SELECT id FROM users WHERE deleted_at IS NOT NULL OR email LIKE 'demo%@vnol.local')";
 // Темы историй для рекомендаций «похожая история»
 const REC_TAGS = [
   ['med', /лечен|операц|больниц|лекарств|врач|болезн|здоров|онколог|рак\b/i],
@@ -728,18 +731,18 @@ const debtTopic = (d) => { const t = REC_TAGS.find(([, re]) => re.test(`${d.titl
 const topicRef = (t) => t && { slug: t.slug, name: t.name, phrase: t.phrase };
 function topicDebts(t, closed = false) {
   const re = REC_TAGS.find(([k]) => k === t.tag)[1];
-  const rows = db.prepare(`${DEBT_SELECT} WHERE d.hidden = 0 AND d.card IS NOT NULL AND ${closed ? 'd.paid >= d.amount' : 'd.paid < d.amount'}
+  const rows = db.prepare(`${DEBT_SELECT} WHERE d.hidden = 0 AND d.card IS NOT NULL AND u.deleted_at IS NULL AND u.email NOT LIKE 'demo%@vnol.local' AND ${closed ? 'd.paid >= d.amount' : 'd.paid < d.amount'}
     ORDER BY ${closed ? 'd.id DESC' : '(d.verified_at IS NOT NULL) DESC, (d.amount - MIN(d.paid, d.amount)) ASC'} LIMIT 3000`).all();
   return rows.filter((d) => re.test(`${d.title} ${d.story}`)).map((d) => ({ ...d, card: undefined, story: d.story.slice(0, 220) }));
 }
 // IndexNow: сразу сообщаем Яндексу (и другим поисковикам) о новых и изменённых страницах
-const INDEXNOW_ON = /^https:\/\//.test(PUBLIC_URL) && !/localhost|127\.0\.0\.1/.test(PUBLIC_URL) && process.env.INDEXNOW !== '0';
+const INDEXNOW_ON = !SEO_NOINDEX && /^https:\/\//.test(PUBLIC_URL) && !/localhost|127\.0\.0\.1/.test(PUBLIC_URL) && process.env.INDEXNOW !== '0';
 let INDEXNOW_KEY = process.env.INDEXNOW_KEY || kvGet('indexnow_key');
 if (!INDEXNOW_KEY) { INDEXNOW_KEY = crypto.randomBytes(16).toString('hex'); kvSet('indexnow_key', INDEXNOW_KEY); }
 const indexQueue = new Set(); let indexTimer = null;
 function indexNow(...paths) {
   if (!INDEXNOW_ON) return;
-  for (const p of paths) if (p) indexQueue.add(PUBLIC_URL + p);
+  for (const p of paths) { if (!p) continue; if(/^\/(d|p)\//.test(p)){for(const x of ['/','/catalog','/stats'])indexQueue.add(PUBLIC_URL+x);}else if(/^\/(?:tema(?:\/[a-z-]+)?|stats|catalog|mission|winter\/?)?$/.test(p))indexQueue.add(PUBLIC_URL+p); }
   if (!indexTimer) { indexTimer = setTimeout(flushIndexNow, 30000); indexTimer.unref?.(); }
 }
 async function flushIndexNow() {
@@ -758,7 +761,6 @@ const MISSION_FAQ = [
   ['Как понять, что история настоящая?', 'Публикация платная — это отсекает спам. Истории с галочкой «Проверено администрацией» модератор проверил вручную по документам и карте автора. Закрытые долги показывают отчёт автора.'],
   ['Сколько можно перевести?', 'Любую сумму от 10 ₽, без регистрации. К переводу прикладывается чек из банка — после проверки чека помощь засчитывается в долг.'],
   ['Как выложить свой долг?', 'Зарегистрируйся, оплати публикацию, расскажи историю и укажи карту для переводов. Первые 24 часа, пока нет пополнений, долг можно исправить.'],
-  ['Что такое «Важная помощь»?', 'Страница, где сообщество голосует за самую трудную из проверенных историй. Выбранная история становится целью дня, и её закрывают вместе.'],
 ];
 const unusedFee = (userId) => db.prepare('SELECT id FROM fees WHERE user_id = ? AND used_by_debt IS NULL LIMIT 1').get(userId);
 // Если помогать некому (все чужие долги закрыты) — публикация бесплатна
@@ -1125,6 +1127,14 @@ async function api(req, res, url) {
   }
 
   if (route === 'GET /api/debts/random') {
+    if(url.searchParams.get('deck')==='1'){
+      const seen=[...new Set(String(url.searchParams.get('seen')||'').slice(0,1600).split(',').filter(x=>/^\d{1,12}$/.test(x)).map(Number))].slice(0,100);
+      const args=[user?.id||0,...seen],where=seen.length?'AND d.id NOT IN ('+seen.map(()=>'?').join(',')+')':'';
+      const pick=db.prepare(`SELECT d.id FROM debts d JOIN users u ON u.id=d.user_id WHERE ${PUBLIC_OPEN} AND u.deleted_at IS NULL AND d.user_id != ? ${where}
+        ORDER BY RANDOM() LIMIT 1`).get(...args);
+      const d=pick?publicDebt(pick.id):null;
+      return send(res,200,{debt:d||null});
+    }
     const exclude = toInt(url.searchParams.get('exclude')) || 0;
     const uid = user ? user.id : 0;
     const d = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} AND d.user_id != ? AND d.id != ? ORDER BY RANDOM() LIMIT 1`).get(uid, exclude)
@@ -1157,7 +1167,21 @@ async function api(req, res, url) {
     if (!user) return needAuth();
     const debts = db.prepare(`${DEBT_SELECT} WHERE d.user_id = ? ORDER BY d.id DESC`).all(user.id);
     const given = db.prepare('SELECT COALESCE(SUM(amount),0) AS s FROM payments WHERE user_id = ?').get(user.id).s;
-    return send(res, 200, { debts, given, now: Date.now() });
+    const helpCount=db.prepare('SELECT COUNT(*) AS c FROM payments WHERE user_id=?').get(user.id).c;
+    return send(res, 200, { debts, given, helpCount, now: Date.now() });
+  }
+
+  if (route === 'GET /api/my/help') {
+    if(!user)return needAuth();
+    const limit=12,total=db.prepare('SELECT COUNT(*) AS c FROM payments WHERE user_id=?').get(user.id).c;
+    const page=Math.max(0,Math.min(Math.max(0,Math.ceil(total/limit)-1),toInt(url.searchParams.get('page'))||0));
+    const visible="d.hidden=0 AND d.card IS NOT NULL AND u.deleted_at IS NULL"+" AND u.email NOT LIKE 'demo%@vnol.local'";
+    const rows=db.prepare(`SELECT p.amount,p.created_at,
+      CASE WHEN ${visible} THEN d.id ELSE NULL END AS debtId,
+      CASE WHEN ${visible} THEN d.title ELSE NULL END AS title
+      FROM payments p JOIN debts d ON d.id=p.debt_id JOIN users u ON u.id=d.user_id
+      WHERE p.user_id=? ORDER BY p.created_at DESC,p.id DESC LIMIT ? OFFSET ?`).all(user.id,limit,page*limit);
+    return send(res,200,{rows,total,limit,page});
   }
 
   let m;
@@ -1493,13 +1517,16 @@ async function api(req, res, url) {
     const order = { amount: 'd.amount DESC, d.id DESC', paid: 'MIN(d.paid, d.amount) DESC, d.id DESC', new: 'd.id DESC', left: '(d.amount - MIN(d.paid, d.amount)) ASC, d.id DESC' }[q.get('sort')] || 'd.id DESC';
     const closed = q.get('status') === 'closed';
     const ord = closed ? order : '(d.verified_at IS NOT NULL) DESC, ' + order; // проверенные администрацией — выше
-    const where = closed ? 'd.paid >= d.amount AND d.hidden = 0' : OPEN;
-    const limit = 20, offset = Math.max(0, Math.min(10_000, toInt(q.get('offset')) || 0));
+    const baseWhere = closed ? 'd.paid >= d.amount AND d.hidden = 0 AND d.card IS NOT NULL AND u.deleted_at IS NULL' + " AND u.email NOT LIKE 'demo%@vnol.local'" : PUBLIC_OPEN;
+    const search=String(q.get('q')||'').trim().slice(0,80).toLowerCase();
+    const where=baseWhere+(search?" AND instr(ulower(d.title || ' ' || d.story || ' ' || u.name),?) > 0":'');
+    const params=search?[search]:[];
+    const limit = Math.max(1,Math.min(20,toInt(q.get('limit'))||20)), offset = Math.max(0, Math.min(10_000, toInt(q.get('offset')) || 0));
     const rows = db.prepare(`SELECT d.id, d.title, substr(d.story, 1, 160) AS story, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, u.name AS author, d.verified_at,
         (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers,
         (SELECT COUNT(*) FROM proofs pr WHERE pr.debt_id = d.id) AS proofs
-      FROM debts d JOIN users u ON u.id = d.user_id WHERE ${where} ORDER BY ${ord} LIMIT ? OFFSET ?`).all(limit + 1, offset);
-    const total = db.prepare(`SELECT COUNT(*) AS c FROM debts d WHERE ${where}`).get().c;
+      FROM debts d JOIN users u ON u.id = d.user_id WHERE ${where} ORDER BY ${ord} LIMIT ? OFFSET ?`).all(...params,limit + 1, offset);
+    const total = db.prepare(`SELECT COUNT(*) AS c FROM debts d JOIN users u ON u.id=d.user_id WHERE ${where}`).get(...params).c;
     return send(res, 200, { debts: rows.slice(0, limit), more: rows.length > limit, total, now: Date.now() });
   }
 
@@ -1735,12 +1762,15 @@ async function api(req, res, url) {
   if (route === 'GET /api/admin/receipts') {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
     const status = ['flag', 'ok', 'reverted'].includes(url.searchParams.get('status')) ? url.searchParams.get('status') : 'flag';
+    const total=db.prepare('SELECT COUNT(*) AS n FROM receipts WHERE status=?').get(status).n;
+    const limit=Math.min(200,Math.max(1,toInt(url.searchParams.get('limit'))||200));
+    const page=Math.min(Math.max(0,toInt(url.searchParams.get('page'))||0),Math.max(0,Math.ceil(total/limit)-1));
     const rows = db.prepare(`SELECT r.id, r.debt_id, d.title, r.amount, r.asked, r.reason, r.status, r.created_at, r.paid_at, r.pdf IS NOT NULL AS hasPdf,
         i.user_id, u.email, i.amount AS credited
       FROM receipts r JOIN debts d ON d.id = r.debt_id LEFT JOIN invoices i ON i.id = r.invoice_id LEFT JOIN users u ON u.id = i.user_id
-      WHERE r.status = ? ORDER BY r.id DESC LIMIT 200`).all(status);
+      WHERE r.status = ? ORDER BY r.id DESC LIMIT ? OFFSET ?`).all(status,limit,page*limit);
     const counts = Object.fromEntries(db.prepare('SELECT status, COUNT(*) AS c FROM receipts GROUP BY status').all().map((x) => [x.status, x.c]));
-    return send(res, 200, { rows, counts });
+    return send(res, 200, { rows, counts, total, page, limit });
   }
   if (req.method === 'GET' && (m = url.pathname.match(/^\/api\/admin\/receipts\/(\d{1,12})\/pdf$/))) {
     if (!isAdmin(user)) return send(res, 404, { error: 'Не найдено' });
@@ -1782,19 +1812,23 @@ async function api(req, res, url) {
       where.push('(ulower(u.email) LIKE ? OR ulower(d.title) LIKE ? OR d.id = ?)');
       args.push(`%${q}%`, `%${q}%`, id);
     }
-    const rows = db.prepare(`SELECT d.id, d.title, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.hidden, d.card, d.user_id,
+    const criterion=where.length?'WHERE '+where.join(' AND '):'';
+    const total=db.prepare(`SELECT COUNT(*) AS n FROM debts d JOIN users u ON u.id=d.user_id ${criterion}`).get(...args).n;
+    const limit=Math.min(200,Math.max(1,toInt(url.searchParams.get('limit'))||200));
+    const page=Math.min(Math.max(0,toInt(url.searchParams.get('page'))||0),Math.max(0,Math.ceil(total/limit)-1));
+    const rows = db.prepare(`SELECT d.id, d.title, d.amount, MIN(d.paid, d.amount) AS paid, d.created_at, d.hidden, CASE WHEN d.card IS NOT NULL THEN substr(d.card,-4) ELSE NULL END AS card_last4, d.user_id,
         u.name AS author, u.email,
         (SELECT COUNT(*) FROM payments p WHERE p.debt_id = d.id) AS payments,
         (SELECT COUNT(DISTINCT COALESCE('u' || p.user_id, 'g' || p.guest_id)) FROM payments p WHERE p.debt_id = d.id) AS helpers,
         (SELECT MAX(p.created_at) FROM payments p WHERE p.debt_id = d.id) AS last_at,
         (SELECT COALESCE(SUM(p.amount), 0) FROM payments p WHERE p.debt_id = d.id AND p.created_at >= ? AND p.created_at <= ?) AS day
       FROM debts d JOIN users u ON u.id = d.user_id
-      ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY ${sort} LIMIT 200`).all(dayStart, now, ...args);
+      ${criterion} ORDER BY ${sort} LIMIT ? OFFSET ?`).all(dayStart, now, ...args,limit,page*limit);
     const sum = db.prepare(`SELECT COUNT(*) AS debts, SUM(paid < amount AND hidden = 0) AS open, SUM(paid >= amount) AS closed,
       SUM(hidden != 0) AS hidden, SUM(card IS NULL AND paid < amount) AS nocard, COALESCE(SUM(MIN(paid, amount)), 0) AS raisedAll FROM debts`).get();
     const pay = db.prepare('SELECT COALESCE(SUM(amount), 0) AS total, COUNT(*) AS n, COALESCE(SUM(CASE WHEN created_at BETWEEN ? AND ? THEN amount END), 0) AS day, SUM(created_at BETWEEN ? AND ?) AS dayN FROM payments').get(dayStart, now, dayStart, now);
     const users = db.prepare('SELECT COUNT(*) AS c, SUM(created_at BETWEEN ? AND ?) AS day FROM users WHERE deleted_at IS NULL').get(dayStart, now);
-    return send(res, 200, { rows, timezone: 'Europe/Moscow', date: moscowDate(now), dayStart, now,
+    return send(res, 200, { rows, total, page, limit, timezone: 'Europe/Moscow', date: moscowDate(now), dayStart, now,
       summary: { ...sum, raised: sum.raisedAll, payments: pay.n, raisedDay: pay.day, paymentsDay: pay.dayN || 0, users: users.c, usersDay: users.day || 0 } });
   }
 
@@ -1982,7 +2016,7 @@ async function api(req, res, url) {
 
 // ---------- SEO: страницы с готовыми мета-тегами ----------
 const SITE_NAME = 'в ноль.';
-const SITE_DESC = 'Люди выкладывают свои долги, а другие гасят их частями — от 10 ₽, без регистрации. Один долг на экран: помоги и листай дальше.';
+const SITE_DESC = 'Сообщество взаимной помощи: взрослые люди рассказывают о долгах, а участники помогают посильными переводами напрямую авторам. Можно начать с суммы от 10 ₽. Помощь не гарантирована.';
 const escHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const rubFmt = (n) => Math.round(n).toLocaleString('ru-RU').replace(/\u00a0|,/g, ' ');
 const clip = (t, n) => { t = String(t).replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).replace(/\s+\S*$/, '') + '…' : t; };
@@ -1990,11 +2024,11 @@ const clip = (t, n) => { t = String(t).replace(/\s+/g, ' ').trim(); return t.len
 const crumbs = (...items) => ({ '@context': 'https://schema.org', '@type': 'BreadcrumbList',
   itemListElement: [['в ноль.', '/'], ...items].map(([name, p], n) => ({ '@type': 'ListItem', position: n + 1, name, item: PUBLIC_URL + p })) });
 function seoHead({ title, description, pathName = '/', noindex = false, type = 'website', jsonld, image = '/og.png' }) {
-  const url = PUBLIC_URL + pathName;
+  const url = PUBLIC_URL + pathName;noindex=noindex||SEO_NOINDEX;
   const tags = [
     `<title>${escHtml(title)}</title>`,
     `<meta name="description" content="${escHtml(description)}">`,
-    noindex ? '<meta name="robots" content="noindex, nofollow">' : '<meta name="robots" content="index, follow, max-image-preview:large">',
+    noindex ? '<meta name="robots" content="noindex, follow">' : '<meta name="robots" content="index, follow, max-image-preview:large">',
     `<link rel="canonical" href="${escHtml(url)}">`,
     `<meta property="og:type" content="${type}">`,
     `<meta property="og:site_name" content="${SITE_NAME}">`,
@@ -2005,6 +2039,7 @@ function seoHead({ title, description, pathName = '/', noindex = false, type = '
     `<meta property="og:image" content="${escHtml(PUBLIC_URL + image)}">`,
     '<meta property="og:image:width" content="1200">',
     '<meta property="og:image:height" content="630">',
+    '<meta property="og:image:alt" content="в ноль. — сообщество взаимной помощи">',
     '<meta name="twitter:card" content="summary_large_image">',
     `<meta name="twitter:title" content="${escHtml(title)}">`,
     `<meta name="twitter:description" content="${escHtml(description)}">`,
@@ -2031,7 +2066,7 @@ function fullStats() {
   const tot = one('SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS sum, COALESCE(MAX(amount),0) AS max FROM payments');
   const helpers = one("SELECT COUNT(DISTINCT COALESCE('u' || user_id, 'g' || guest_id)) AS n FROM payments").n;
   const debts = one('SELECT COUNT(*) AS n, COALESCE(SUM(CASE WHEN paid >= amount THEN 1 ELSE 0 END),0) AS closed FROM debts');
-  const today = one('SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS sum FROM payments WHERE created_at > ?', now - day);
+  const today = one('SELECT COUNT(*) AS n, COALESCE(SUM(amount),0) AS sum FROM payments WHERE created_at BETWEEN ? AND ?', moscowPeriods(now).today, now);
   // по дням за 14 дней (по Москве)
   const msk = 3 * 36e5, start = Math.floor((now + msk) / day) * day - msk - 13 * day;
   const rows = db.prepare('SELECT CAST((created_at + ?) / ? AS INTEGER) AS d, COUNT(*) AS n, SUM(amount) AS sum FROM payments WHERE created_at >= ? GROUP BY d').all(msk, day, start);
@@ -2062,37 +2097,41 @@ function operatorLine() {
   if (op.email) bits.push(`<a href="mailto:${escHtml(op.email)}">${escHtml(op.email)}</a>`);
   return bits.length ? `<span class="f-op">${bits.join(' · ')}</span>` : '';
 }
+const SITE_PUBLIC_NAV = '<nav class="seo-links" aria-label="Разделы сайта"><a href="/catalog">Каталог историй</a><a href="/tema">Темы историй</a><a href="/stats">Статистика</a><a href="/mission">Как это работает</a></nav>';
+const NOINDEX_HTML = 'noindex, follow';
+const privatePublicPath = p => /^\/(?:admin|me|new|login|register|reset)(?:\/|$)/.test(p);
+const listed = (items) => items.length ? `<ul class="seo-list" data-nosnippet>${items.map(d=>`<li><a href="/d/${d.id}">История №${d.id}</a></li>`).join('')}</ul>` : '<p>Пока нет опубликованных историй.</p>';
+const publicListing = (filter=OPEN) => db.prepare(`SELECT d.id FROM debts d JOIN users u ON u.id=d.user_id WHERE ${filter} AND u.deleted_at IS NULL AND u.email NOT LIKE 'demo%@vnol.local' ORDER BY d.id DESC LIMIT 20`).all();
 function renderPage(req, res, url) {
-  let status = 200, head, body = '';
+  let status = 200, head, body = '', noindex=false, privateCache=false;
   const p = url.pathname.replace(/\/+$/, '') || '/';
   let m;
   if (url.searchParams.has('r')) { const dm = p.match(/^\/d\/(\d{1,12})$/); try { trackRef(req, res, url, dm ? Number(dm[1]) : 0); } catch (e) { console.error('ref', e.message); } }
-  if (p === '/' || p === '/index.html') {
-    const latest = db.prepare(`${DEBT_SELECT} WHERE ${OPEN} ORDER BY d.id DESC LIMIT 20`).all();
+  if(p==='/important'){res.writeHead(308,{Location:'/catalog'+url.search,'Cache-Control':'public,max-age=300'});return res.end();}
+  if (p === '/index.html' || (p!==url.pathname && p!=='/' && !privatePublicPath(p))) {res.writeHead(308,{Location:(p==='/index.html'?'/':p)+url.search,'Cache-Control':'public, max-age=300'});return res.end();}
+  if (p === '/') {
+    const latest = publicListing();
     head = seoHead({
-      title: 'в ноль. — помоги закрыть чужой долг', description: SITE_DESC,
+      title: 'в ноль. — взаимная помощь людям с долгами', description: SITE_DESC,
       jsonld: { '@context': 'https://schema.org', '@type': 'WebSite', name: SITE_NAME, url: PUBLIC_URL + '/', description: SITE_DESC, inLanguage: 'ru' },
     });
-    body = `<section class="debt seo-pre"><h1 class="title display">Помоги закрыть чужой долг</h1><p class="story">${escHtml(SITE_DESC)}</p>
-${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d.id}">${escHtml(d.title)} — осталось ${rubFmt(d.amount - d.paid)} ₽</a></li>`).join('')}</ul>` : ''}</section>`;
+    body = `<section class="seo-pre"><h1 class="page-h display">Помощь людям с долгами</h1><p class="lead">${escHtml(SITE_DESC)}</p><p>Выбери историю, ознакомься с ней и реши, хочешь ли помочь. Деньги перечисляются непосредственно автору, а сумма помощи учитывается после проверки чека. Сервис не является кредитором, не обещает погашение долга и не переводит деньги автоматически.</p>${SITE_PUBLIC_NAV}<h2>Открытые истории</h2>${listed(latest)}</section>`;
+  } else if (p==='/catalog') {
+    const title='Каталог историй помощи';
+    const description='Каталог опубликованных историй: открытые и закрытые долги. Выберите историю и сумму помощи самостоятельно; перевод идёт напрямую автору.';
+    head=seoHead({title:title+' · в ноль.',description,pathName:p,jsonld:crumbs([title,p])});
+    body=`<section class="seo-pre"><h1 class="page-h display">${title}</h1><p class="lead">${description}</p>${SITE_PUBLIC_NAV}<h2>Недавние открытые истории</h2>${listed(publicListing())}</section>`;
   } else if ((m = p.match(/^\/d\/(\d{1,12})$/))) {
-    const d = visibleDebt(Number(m[1]), currentUser(req));
-    if (!d) {
-      status = 404;
-      head = seoHead({ title: 'Долг не найден — в ноль.', description: SITE_DESC, pathName: p, noindex: true });
-    } else {
-      const left = Math.max(0, d.amount - d.paid);
-      const closed = left === 0;
-      const tp = debtTopic(d);
-      const title = closed ? `${d.title} — закрыт в ноль · в ноль.` : `${tp ? tp.phrase : 'Помогите закрыть долг'}: ${d.title} — осталось ${rubFmt(left)} ₽ · в ноль.`;
-      const description = clip(`${closed ? 'Долг закрыт полностью.' : `Осталось ${rubFmt(left)} ₽ из ${rubFmt(d.amount)} ₽. Помочь можно от 10 ₽, напрямую автору.`} ${d.story}`, 160);
-      head = seoHead({ title, description, pathName: `/d/${d.id}`, type: 'article', noindex: !!d.hidden,
-        image: d.hidden || !d.card ? '/og.png' : `/og/d/${d.id}.png?v=${d.paid}-${d.amount}-${d.helpers}`,
-        jsonld: crumbs(...(tp ? [[tp.name, `/tema/${tp.slug}`]] : []), [d.title, `/d/${d.id}`]) });
-      body = `<article class="debt seo-pre"><div class="amount display">${closed ? '0' : rubFmt(left)} ₽</div>
-<div class="of">${closed ? 'закрыт полностью' : `осталось из ${rubFmt(d.amount)} ₽`}</div>
-<h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p>
-<p>${tp ? `<a href="/tema/${tp.slug}">Другие истории: ${escHtml(tp.name)}</a> · ` : ''}<a href="/p/${d.user_id}">Все долги автора</a></p></article>`;
+    const d=visibleDebt(Number(m[1]),null), mine=d?null:visibleDebt(Number(m[1]),currentUser(req));
+    noindex=true;privateCache=!!mine;
+    if(!d&&!mine){status=404;head=seoHead({title:'История не найдена · в ноль.',description:'Ссылка больше недоступна. Посмотрите публичный каталог.',pathName:p,noindex:true});body='<section class="seo-not-found"><h1>История не найдена</h1><p>Возможно, она была удалена или скрыта.</p><a href="/catalog">Все долги</a></section>';}
+    else if(!d){head=seoHead({title:'История доступна владельцу · в ноль.',description:'Приватная страница.',pathName:p,noindex:true});body='<section class="seo-pre"><h1>Страница автора</h1><p>Войдите в свой профиль, чтобы открыть историю.</p></section>';}
+    else {
+      const left=Math.max(0,d.amount-d.paid),closed=left===0,tp=debtTopic(d);
+      head=seoHead({title:`История №${d.id} — ${closed?'долг закрыт':'можно помочь'} · в ноль.`,
+        description:closed?'История закрыта. В каталоге есть другие открытые истории.':'Открытая история взаимной помощи. Узнайте подробности на сайте и выбирайте посильную сумму добровольно.',
+        pathName:`/d/${d.id}`,noindex:true,image:'/og.png'});
+      body=`<article class="debt seo-pre" data-nosnippet><div class="amount display">${rubFmt(left)} ₽</div><div class="of">${closed?'закрыт полностью':`осталось из ${rubFmt(d.amount)} ₽`}</div><h1 class="title display">${escHtml(d.title)}</h1><p class="story">${escHtml(d.story)}</p><p>${tp?`<a href="/tema/${tp.slug}">Другие истории: ${escHtml(tp.name)}</a> · `:''}<a href="/p/${d.user_id}">Все долги автора</a></p></article>`;
     }
   } else if (LEGAL_PAGES.has(p)) {
     const doc = legalPage(p.slice(1), { site: new URL(PUBLIC_URL).host, url: PUBLIC_URL });
@@ -2104,23 +2143,20 @@ ${latest.length ? `<ul class="seo-list">${latest.map((d) => `<li><a href="/d/${d
       jsonld: crumbs(['Темы', '/tema']) });
     body = `<section class="seo-pre"><h1 class="page-h display">Темы долгов</h1><ul class="seo-list">${TOPICS.map((t) => `<li><a href="/tema/${t.slug}">${escHtml(t.h1)}</a></li>`).join('')}</ul></section>`;
   } else if ((m = p.match(/^\/tema\/([a-z-]{2,40})$/)) && TOPIC_BY_SLUG[m[1]]) {
-    const t = TOPIC_BY_SLUG[m[1]], list = topicDebts(t).slice(0, 50);
+    const t=TOPIC_BY_SLUG[m[1]], re=REC_TAGS.find(([k])=>k===t.tag)[1];
+    const list=db.prepare(`SELECT d.id,d.title,d.story FROM debts d JOIN users u ON u.id=d.user_id WHERE ${OPEN} AND u.deleted_at IS NULL AND u.email NOT LIKE 'demo%@vnol.local' ORDER BY d.id DESC LIMIT 3000`).all().filter(d=>re.test(d.title+' '+d.story)).slice(0,20);
     head = seoHead({ title: t.title, description: t.desc, pathName: p,
-      jsonld: [crumbs(['Темы', '/tema'], [t.name, p]), { '@context': 'https://schema.org', '@type': 'ItemList', name: t.h1,
-        itemListElement: list.slice(0, 20).map((d, n) => ({ '@type': 'ListItem', position: n + 1, url: `${PUBLIC_URL}/d/${d.id}`, name: d.title })) }] });
+      jsonld: crumbs(['Темы', '/tema'], [t.name, p]) });
     body = `<section class="seo-pre"><h1 class="page-h display">${escHtml(t.h1)}</h1>${t.intro.map((x) => `<p>${escHtml(x)}</p>`).join('')}
 <ul>${t.tips.map((x) => `<li>${escHtml(x)}</li>`).join('')}</ul>
-<ul class="seo-list">${list.map((d) => `<li><a href="/d/${d.id}">${escHtml(d.title)} — осталось ${rubFmt(d.amount - d.paid)} ₽</a></li>`).join('')}</ul></section>`;
-  } else if ((m = p.match(/^\/p\/(\d{1,12})$/)) && authorCard(Number(m[1]))) {
-    const a = authorCard(Number(m[1])), open = a.debts.find((d) => d.paid < d.amount);
-    head = seoHead({ title: `${a.name} — ${open ? `помогите закрыть долг, осталось ${rubFmt(open.amount - open.paid)} ₽` : 'долги закрыты в ноль'} · в ноль.`, pathName: p,
-      description: clip(open ? `${open.title}. ${open.story}` : `${a.name} закрыл долги вместе с сообществом «в ноль.».`, 160),
-      jsonld: crumbs([a.name, p]) });
-    body = `<section class="seo-pre"><h1 class="page-h display">${escHtml(a.name)}</h1><ul class="seo-list">${a.debts.map((d) => `<li><a href="/d/${d.id}">${escHtml(d.title)}</a></li>`).join('')}</ul></section>`;
+${listed(list.filter(x=>!String(x.email||'').endsWith('@vnol.local')).slice(0,20))}</section>`;
+  } else if ((m=p.match(/^\/p\/(\d{1,12})$/))) {
+    const a=authorCard(Number(m[1]));noindex=true;
+    if(!a){status=404;head=seoHead({title:'Профиль не найден · в ноль.',description:'Этот профиль больше не доступен.',pathName:p,noindex:true});body='<section class="seo-not-found"><h1>Профиль не найден</h1><a href="/catalog">Все долги</a></section>';}
+    else{head=seoHead({title:`Публичные истории автора №${a.id} · в ноль.`,description:'Истории, которыми автор поделился с сообществом.',pathName:p,noindex:true});body=`<section class="seo-pre" data-nosnippet><h1 class="page-h display">${escHtml(a.name)}</h1>${listed(a.debts)}</section>`;}
   } else if (p === '/mission') {
     head = seoHead({ title: 'Миссия — в ноль.', pathName: '/mission',
-      jsonld: [crumbs(['Миссия', '/mission']), { '@context': 'https://schema.org', '@type': 'FAQPage',
-        mainEntity: MISSION_FAQ.map(([q, a]) => ({ '@type': 'Question', name: q, acceptedAnswer: { '@type': 'Answer', text: a } })) }],
+      jsonld: crumbs(['Миссия','/mission']),
       description: 'Зачем существует «в ноль.»: чтобы никто не оставался с долгом один на один. Помощь напрямую на карту автора, без процентов, с проверкой чеков, проверенными историями и отчётами о закрытии.' });
     body = `<section class="seo-pre"><h1 class="page-h display">Миссия «в ноль.»</h1>
 <p class="lead">Чтобы никто не оставался с долгом один на один. Люди помогают друг другу закрыть долги — напрямую на карту автора, без процентов и посредников.</p>
@@ -2131,45 +2167,36 @@ ${MISSION_FAQ.map(([q, a]) => `<h2>${escHtml(q)}</h2><p>${escHtml(a)}</p>`).join
       description: `Вместе собрали ${rubFmt(st.raised)} ₽ за ${st.donations} пожертвований. ${st.debtsClosed} долгов закрыто в ноль.` });
     body = `<section class="seo-pre"><h1 class="page-h display">Вместе собрали ${rubFmt(st.raised)} ₽</h1>
 <p class="lead">${st.donations} пожертвований · ${st.helpers} человек помогли · ${st.debtsClosed} долгов закрыто в ноль</p></section>`;
+  } else if(privatePublicPath(p)){
+    noindex=true;privateCache=true;head=seoHead({title:'Личный раздел · в ноль.',description:'Личный раздел сервиса. Войдите в профиль, чтобы продолжить.',pathName:p,noindex:true});body='<section class="seo-pre"><h1>Личный раздел</h1><p>Войдите в профиль, чтобы продолжить.</p></section>';
   } else {
-    status = 404;
-    head = seoHead({ title: 'Страница не найдена — в ноль.', description: SITE_DESC, pathName: '/', noindex: true });
+    status=404;noindex=true;head=seoHead({title:'Страница не найдена · в ноль.',description:'Такого адреса нет. Откройте каталог.',pathName:p,noindex:true});body='<section class="seo-not-found"><h1>Страница не найдена</h1><p>Проверьте ссылку.</p><a href="/catalog">Все долги</a></section>';
   }
   const html = fs.readFileSync(path.join(PUBLIC_DIR, 'index.html'), 'utf8')
-    .replace('<!--WINTER_LINK-->', winter.enabled() ?
-      '<div class="wrap winter-invite"><a href="/winter/"><strong>Ёлка желаний</strong><span>Стать Тайным Сантой</span></a></div>' : '')
+    .replace('<html lang="ru">',`<html lang="ru" data-seo-preview="${SEO_NOINDEX?'1':'0'}" data-winter-enabled="${winter.enabled()?'1':'0'}">`)
+    .replace('<!--WINTER_LINK-->', '')
     .replace('<!--SEO-->', head).replace('<!--PRERENDER-->', body).replace('<!--OPERATOR-->', operatorLine());
-  res.writeHead(status, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+  res.writeHead(status, {'Content-Type':'text/html; charset=utf-8','Cache-Control':privateCache?'private, no-store':'no-cache',...(privateCache?{'Vary':'Cookie'}:{}),...((noindex||SEO_NOINDEX||status!==200)?{'X-Robots-Tag':NOINDEX_HTML}:{})});
   res.end(req.method === 'HEAD' ? undefined : html);
 }
 
 function robots(res) {
-  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
-  res.end(`User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: ${PUBLIC_URL}/sitemap.xml\n`);
+  res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'public, max-age=300'});
+  res.end(SEO_NOINDEX?'User-agent: *\nDisallow: /\n':`User-agent: *\nAllow: /\nDisallow: /api/\n\nSitemap: ${PUBLIC_URL}/sitemap.xml\n`);
 }
 function sitemap(res) {
-  const day = (t) => new Date(t).toISOString().slice(0, 10);
-  const debts = db.prepare('SELECT id, created_at, paid < amount AS open FROM debts WHERE hidden = 0 AND card IS NOT NULL ORDER BY id DESC LIMIT 45000').all();
-  const urls = [`<url><loc>${PUBLIC_URL}/</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
-    `<url><loc>${PUBLIC_URL}/tema</loc><changefreq>daily</changefreq><priority>0.7</priority></url>`,
-    ...TOPICS.map((t) => `<url><loc>${PUBLIC_URL}/tema/${t.slug}</loc><changefreq>daily</changefreq><priority>0.8</priority></url>`),
-    ...db.prepare('SELECT DISTINCT d.user_id AS id FROM debts d JOIN users u ON u.id = d.user_id WHERE d.hidden = 0 AND d.card IS NOT NULL AND u.deleted_at IS NULL LIMIT 20000').all()
-      .map((a) => `<url><loc>${PUBLIC_URL}/p/${a.id}</loc><changefreq>weekly</changefreq><priority>0.5</priority></url>`),
-    `<url><loc>${PUBLIC_URL}/mission</loc><changefreq>monthly</changefreq><priority>0.7</priority></url>`,
-    `<url><loc>${PUBLIC_URL}/stats</loc><changefreq>daily</changefreq><priority>0.6</priority></url>`,
-    `<url><loc>${PUBLIC_URL}/offer</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`,
-    ...['privacy', 'consent', 'consent-public'].map((k) => `<url><loc>${PUBLIC_URL}/${k}</loc><changefreq>yearly</changefreq><priority>0.2</priority></url>`),
-    ...debts.map((d) => `<url><loc>${PUBLIC_URL}/d/${d.id}</loc><lastmod>${day(d.created_at)}</lastmod><changefreq>${d.open ? 'daily' : 'monthly'}</changefreq><priority>${d.open ? '0.8' : '0.3'}</priority></url>`)];
-  res.writeHead(200, { 'Content-Type': 'application/xml; charset=utf-8', 'Cache-Control': 'public, max-age=900' });
+  const paths=SEO_NOINDEX?[]:['/','/catalog','/tema',...TOPICS.map(t=>'/tema/'+t.slug),'/mission','/stats','/offer','/privacy','/consent','/consent-public',...(winter.enabled()?['/winter/','/winter/terms']:[])];
+  const urls=paths.map(p=>`<url><loc>${escHtml(PUBLIC_URL+p)}</loc></url>`);
+  res.writeHead(200,{'Content-Type':'application/xml; charset=utf-8','Cache-Control':'public, max-age=300',...(SEO_NOINDEX?{'X-Robots-Tag':NOINDEX_HTML}:{})});
   res.end(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`);
 }
-
 // Картинка-превью долга для соцсетей (1200×630): «осталось N ₽» и прогресс. Рисуется сервером, кэш в памяти
 const ogCache = new Map();
 // w = true — виджет-полоска для авторов (вставляют к себе картинкой, обновляется сама)
 function ogDebt(req, res, id, w = false) {
-  const d = db.prepare(`${DEBT_SELECT} WHERE d.id = ? AND d.hidden = 0 AND d.card IS NOT NULL`).get(id);
-  if (!d) { res.writeHead(302, { Location: '/og.png' }); return res.end(); }
+  const d = db.prepare(`${DEBT_SELECT} WHERE d.id = ? AND d.hidden = 0 AND d.card IS NOT NULL AND u.deleted_at IS NULL AND u.email NOT LIKE 'demo%@vnol.local'`).get(id);
+  res.setHeader('X-Robots-Tag','noindex');
+  if (!d) { res.writeHead(302, { Location: '/og.png', 'Cache-Control':'no-store' }); return res.end(); }
   const key = `${w ? 'w' : 'd'}${d.id}|${d.paid}|${d.amount}|${d.helpers}|${d.closed_early_at || ''}|${d.title}`;
   let png = ogCache.get(key);
   if (!png) {
@@ -2192,24 +2219,26 @@ const TYPES = { '.webp': 'image/webp', '.html': 'text/html; charset=utf-8', '.cs
 function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') { res.writeHead(405); return res.end(); }
   if(url.pathname==='/winter/terms' && winter.enabled()){
-    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache'});
-    return res.end(`<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-    <title>Условия публикации · Ёлка желаний</title><link rel="stylesheet" href="/style.css">
-    <main><article class="wrap"><a href="/winter/">← К ёлке</a><h1>Ёлка желаний</h1>
-    <p>Участие с 18 лет. На аккаунт можно разместить одно желание. Только самое первое желание на всей ёлке публикуется бесплатно. Каждое следующее стоит 50 ₽ и появляется после подтверждения оплаты банком. Покупка и доставка подарка в цену не входят. Подарок не гарантирован.</p>
-    <p>Имя, город, текст, ссылки и статус желания общедоступны. Указывайте только пункты выдачи. Адрес выбранного пункта доступен забронировавшему желание Санте на время брони до 48 часов. Для отправки нужны номер и подтверждающий документ без личных данных. Их видит получатель. После подтверждения получения файл и адреса удаляются из карточки.</p>
-    <p>По вопросам размещения, удаления данных или возврата напишите оператору, указав почту аккаунта и дату оплаты. Не отправляйте реквизиты карты. При полном возврате публикация снимается.</p>
-    <p>${operatorLine()}</p><a href="/offer">Оферта</a> · <a href="/privacy">Политика конфиденциальности</a></article></main></html>`);
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-cache',...(SEO_NOINDEX?{'X-Robots-Tag':NOINDEX_HTML}:{})});
+    return res.end(req.method==='HEAD'?undefined:`<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#ffffff">
+    ${seoHead({title:'Условия публикации · Ёлка желаний',description:'Правила участия, публикации желания, передачи подарка и обращения в поддержку.',pathName:'/winter/terms'})}<link rel="stylesheet" href="/fonts/fonts.css"><link rel="stylesheet" href="/winter/style.css"><link rel="stylesheet" href="/winter/night.css"><link rel="stylesheet" href="/winter/vnol.css?v=11.4"><script src="/winter/theme.js?v=11.4"></script></head>
+    <body><header class="top winter-terms-head"><a class="brand" href="/">в ноль.</a><aside><a href="/winter/">К ёлке</a><button type="button" class="theme-switch" id="themeSwitch" aria-label="Тёмная тема"></button></aside></header><main class="winter-terms"><article><p class="winter-terms-k">Условия участия · 18+</p><h1>Ёлка желаний</h1>
+    <h2>Публикация и стоимость</h2><p>Участие с 18 лет. На аккаунт можно разместить одно желание. Только самое первое желание на всей ёлке публикуется бесплатно. Каждое следующее стоит 50 ₽ и появляется после подтверждения оплаты банком. Покупка и доставка подарка в цену не входят. Подарок не гарантирован.</p>
+    <h2>Данные и доставка</h2><p>Имя, город, текст, ссылки и статус желания общедоступны. Указывайте только пункты выдачи. Адрес выбранного пункта доступен забронировавшему желание Санте на время брони до 48 часов. Для отправки нужны номер и подтверждающий документ без личных данных. Их видит получатель. После подтверждения получения файл и адреса удаляются из карточки.</p>
+    <h2>Поддержка и возврат</h2><p>По вопросам размещения, удаления данных или возврата напишите оператору, указав почту аккаунта и дату оплаты. Не отправляйте реквизиты карты. При полном возврате публикация снимается.</p>
+    <p>${operatorLine()}</p></article></main><footer class="bottom"><a href="/offer">Оферта</a><a href="/privacy">Конфиденциальность</a><a href="/winter/">Ёлка</a><span>18+</span></footer></body></html>`);
+
   }
   // Optional seasonal design preview. Keep the usual homepage unless explicitly enabled.
   if (url.pathname === '/winter' || url.pathname === '/winter/' || url.pathname === '/winter/index.html' ||
       (url.pathname === '/' && process.env.WINTER_PREVIEW === '1')) {
     if(!winter.enabled() && process.env.WINTER_PREVIEW!=='1'){res.writeHead(404);return res.end();}
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' });
-    const page = fs.readFileSync(path.join(PUBLIC_DIR,'winter/index.html'),'utf8');
-    return res.end(winter.enabled() ? page.replace('/winter/app.js','/winter/live.js')
-      .replace('<script type="module" src="/winter/tree.js"></script>','')
-      .replace('Демо · 18+', '18+').replace('class="brand" href="#feed"', 'class="brand" href="/"') : page);
+    const live=winter.enabled(),noindex=!live||SEO_NOINDEX;
+    if(live&&url.pathname!=='/winter/'){res.writeHead(308,{Location:'/winter/'+url.search,'Cache-Control':'public,max-age=300'});return res.end();}
+    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store',...(noindex?{'X-Robots-Tag':NOINDEX_HTML}:{})});
+    const page=fs.readFileSync(path.join(PUBLIC_DIR,'winter/index.html'),'utf8').replace(/<title>.*?<\/title>/,seoHead({title:'Ёлка желаний — Тайный Санта · в ноль.',description:'Новогодний обмен подарками: выберите желание, станьте Тайным Сантой или разместите своё. Подарок не гарантирован. Условия и правила участия на сайте.',pathName:'/winter/',noindex,jsonld:crumbs(['Ёлка желаний','/winter/'])})).replace('id="content"','id="content" data-nosnippet').replace('id="balls"','id="balls" data-nosnippet').replace('class="random-wish"','class="random-wish" data-nosnippet');
+    const html=live?page.replace('/winter/app.js','/winter/live.js').replace('<script type="module" src="/winter/tree.js"></script>','').replace('Демо · 18+','18+').replace('class="brand" href="#feed"','class="brand" href="/"'):page;
+    return res.end(req.method==='HEAD'?undefined:html);
   }
   if (url.pathname === `/${INDEXNOW_KEY}.txt`) { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); return res.end(INDEXNOW_KEY); }
   if (url.pathname === '/robots.txt') return robots(res);
@@ -2234,21 +2263,6 @@ function serveStatic(req, res, url) {
   fs.createReadStream(file).pipe(res);
 }
 
-// ---------- Демо-данные ----------
-if (db.prepare('SELECT COUNT(*) AS c FROM debts').get().c === 0 && process.env.NO_DEMO !== '1') {
-  const demo = [
-    ['Аня', 'Кредитка после переезда', 'Переехала в другой город под новую работу, а работа отвалилась через месяц. Залог, первый месяц, билеты — всё на кредитке.', 48000, 12500],
-    ['Тимур', 'Ремонт машины, на которой работаю', 'Таксую. Встал двигатель — без машины нет дохода. Взял в долг у брата, хочу отдать до Нового года.', 63000, 31000],
-    ['Оля', 'Микрозайм, который вырос втрое', 'Брала 15 тысяч на лекарства маме. Сейчас уже 41. Да, глупо. Хочу закрыть и забыть.', 41000, 5200],
-    ['Денис', 'Учёба в колледже', 'Последний год платного обучения. Работаю по вечерам, не хватает на последний семестр.', 27500, 19800],
-    ['Маша', 'Ветеринарка для кота', 'Кот съел нитку. Операция, стационар, два дня реанимации. Кот жив, долг — тоже.', 35000, 8000],
-  ];
-  demo.forEach(([name, title, story, amount, paid], i) => {
-    const u = db.prepare('INSERT INTO users (name, email, pass, created_at) VALUES (?, ?, ?, ?)').run(name, `demo${i}@vnol.local`, hashPassword(crypto.randomUUID()), Date.now());
-    db.prepare('INSERT INTO debts (user_id, title, story, amount, paid, card, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(u.lastInsertRowid, title, story, amount, paid, '4111111111111111', Date.now() - (demo.length - i) * 864e5); // тестовая карта
-  });
-}
-
 // Разовая починка: помощь по чекам не «назначенному» долгу не копилась к праву — засчитываем её задним числом
 if (!kvGet('mig_anydebt')) {
   tx(() => {
@@ -2267,6 +2281,7 @@ const server = http.createServer((req, res) => {
   let url;
   try { url = new URL(req.url, 'http://x'); } catch { res.writeHead(400); return res.end(); }
   if (url.pathname.startsWith('/api/')) {
+    res.setHeader('X-Robots-Tag','noindex, nofollow');
     api(req, res, url).catch((e) => { console.error(e); if (!res.headersSent) send(res, 500, { error: 'Что-то сломалось' }); });
   } else serveStatic(req, res, url);
 });
